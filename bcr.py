@@ -27,12 +27,14 @@ CACHE_DURATION = int(os.environ.get("CACHE_DURATION", "5"))
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
+MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "55"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "55.0"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
 TAKE_PROFIT_PCT = float(os.environ.get("TAKE_PROFIT_PCT", "30.0"))
 HISTORY_MAX_ITEMS = int(os.environ.get("HISTORY_MAX_ITEMS", "500"))
 HISTORY_FILE = os.environ.get("HISTORY_FILE", "/tmp/bcr_shoe_history.json")
+PICK_HISTORY_FILE = os.environ.get("PICK_HISTORY_FILE", "/tmp/bcr_pick_history.json")
 
 autob_session = requests.Session()
 autob_session.verify = False
@@ -59,6 +61,13 @@ fetch_lock = threading.Lock()
 active_shoes = {}
 completed_shoes = deque(maxlen=HISTORY_MAX_ITEMS)
 shoe_seq_counter = 0
+
+# Chọn tự động 1 bàn tốt nhất tại một thời điểm (sau cửa sổ 31..45)
+active_pick = None
+pick_history = deque(maxlen=HISTORY_MAX_ITEMS)
+pick_seq_counter = 0
+traded_shoe_uids = set()
+
 poller_started = False
 poller_lock = threading.Lock()
 
@@ -67,31 +76,45 @@ def _utc_now_str():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _load_history_from_disk():
-    global shoe_seq_counter
-    if not os.path.exists(HISTORY_FILE):
-        return
+def _load_json_deque(path: str, target_deque: deque, seq_key: str) -> int:
+    if not os.path.exists(path):
+        return 0
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             items = json.load(f)
         if isinstance(items, list):
             for item in items[-HISTORY_MAX_ITEMS:]:
-                completed_shoes.append(item)
-            if completed_shoes:
-                shoe_seq_counter = max(x.get("shoe_seq", 0) for x in completed_shoes)
+                target_deque.append(item)
+            if target_deque:
+                return max(x.get(seq_key, 0) for x in target_deque)
     except Exception as e:
-        print(f"⚠️ Không đọc được file history: {e}", flush=True)
+        print(f"⚠️ Không đọc được {path}: {e}", flush=True)
+    return 0
+
+
+def _save_json_deque(path: str, source_deque: deque):
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(list(source_deque), f, ensure_ascii=False)
+    except Exception as e:
+        print(f"⚠️ Không ghi được {path}: {e}", flush=True)
+
+
+def _load_history_from_disk():
+    global shoe_seq_counter, pick_seq_counter
+    shoe_seq_counter = _load_json_deque(HISTORY_FILE, completed_shoes, "shoe_seq")
+    pick_seq_counter = _load_json_deque(PICK_HISTORY_FILE, pick_history, "pick_seq")
 
 
 def _save_history_to_disk():
-    try:
-        parent = os.path.dirname(HISTORY_FILE)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(list(completed_shoes), f, ensure_ascii=False)
-    except Exception as e:
-        print(f"⚠️ Không ghi được file history: {e}", flush=True)
+    _save_json_deque(HISTORY_FILE, completed_shoes)
+
+
+def _save_pick_history_to_disk():
+    _save_json_deque(PICK_HISTORY_FILE, pick_history)
 
 
 # ====================== HÀM HỖ TRỢ & DỰ ĐOÁN ======================
@@ -125,7 +148,7 @@ def predict_next(history: str) -> str:
             if seq[i:i + k] == pattern:
                 nxt = seq[i + k]
                 if nxt in scores:
-                    recency = 0.5 + 0.5 * (i / n)
+                    recency = (i / n) ** 2 + 0.1
                     scores[nxt] += weight * recency
 
     if scores['B'] != scores['P']:
@@ -230,52 +253,10 @@ def _compute_strategy(hand_count: int, predictions: list, next_prediction):
         for p in predictions:
             if p["round"] <= EVAL_END_HAND:
                 continue
-            stake = MARTINGALE_STAKES[step]
-            if p["outcome"] == "tie_push":
-                trades.append({
-                    "round": p["round"],
-                    "side": p["predicted"],
-                    "actual": p["actual"],
-                    "step": step + 1,
-                    "stake": stake,
-                    "outcome": "tie_push",
-                    "pnl_delta": 0.0,
-                    "pnl_total": round(pnl, 2),
-                })
-                continue
-
-            if p["outcome"] == "win":
-                pnl += stake
-                trades.append({
-                    "round": p["round"],
-                    "side": p["predicted"],
-                    "actual": p["actual"],
-                    "step": step + 1,
-                    "stake": stake,
-                    "outcome": "win",
-                    "pnl_delta": float(stake),
-                    "pnl_total": round(pnl, 2),
-                })
-                step = 0
-                if (pnl / BANKROLL_UNITS) * 100.0 >= TAKE_PROFIT_PCT:
-                    s_status = "take_profit"
-                    break
-            else:
-                pnl -= stake
-                trades.append({
-                    "round": p["round"],
-                    "side": p["predicted"],
-                    "actual": p["actual"],
-                    "step": step + 1,
-                    "stake": stake,
-                    "outcome": "lose",
-                    "pnl_delta": float(-stake),
-                    "pnl_total": round(pnl, 2),
-                })
-                step += 1
-                if step >= len(MARTINGALE_STAKES):
-                    s_status = "stop_loss"
-                    break
+            step, pnl, trade, s_status = _step_martingale(step, pnl, p)
+            trades.append(trade)
+            if s_status != "trading":
+                break
 
         phase = s_status
         should_bet = (s_status == "trading" and next_prediction is not None)
@@ -302,6 +283,53 @@ def _compute_strategy(hand_count: int, predictions: list, next_prediction):
         "eval_window": eval_window,
         "session": session,
     }
+
+
+def _step_martingale(step: int, pnl: float, pred_item: dict):
+    """Thực hiện 1 ván gấp thếp 4 tay (1-2-4-8) và kiểm tra chốt lời +30% / cắt lỗ."""
+    stake = MARTINGALE_STAKES[step]
+    outcome = pred_item["outcome"]
+    if outcome == "tie_push":
+        return step, pnl, {
+            "round": pred_item["round"],
+            "side": pred_item["predicted"],
+            "actual": pred_item["actual"],
+            "step": step + 1,
+            "stake": stake,
+            "outcome": "tie_push",
+            "pnl_delta": 0.0,
+            "pnl_total": round(pnl, 2),
+        }, "trading"
+
+    if outcome == "win":
+        pnl += stake
+        trade = {
+            "round": pred_item["round"],
+            "side": pred_item["predicted"],
+            "actual": pred_item["actual"],
+            "step": step + 1,
+            "stake": stake,
+            "outcome": "win",
+            "pnl_delta": float(stake),
+            "pnl_total": round(pnl, 2),
+        }
+        status = "take_profit" if (pnl / BANKROLL_UNITS) * 100.0 >= TAKE_PROFIT_PCT else "trading"
+        return 0, pnl, trade, status
+
+    pnl -= stake
+    trade = {
+        "round": pred_item["round"],
+        "side": pred_item["predicted"],
+        "actual": pred_item["actual"],
+        "step": step + 1,
+        "stake": stake,
+        "outcome": "lose",
+        "pnl_delta": float(-stake),
+        "pnl_total": round(pnl, 2),
+    }
+    next_step = step + 1
+    status = "stop_loss" if next_step >= len(MARTINGALE_STAKES) else "trading"
+    return next_step, pnl, trade, status
 
 
 def _build_predictions_for_result(raw_result: str) -> tuple:
@@ -413,6 +441,139 @@ def _sync_shoes_locked(items: list):
         prev_state["raw_result"] = curr
         prev_state["updated_at"] = now
         prev_state["next_prediction"] = predict_next(curr) if len(curr) >= WARMUP_HANDS else None
+
+    _update_active_pick_locked(now)
+
+
+def _shoe_uid(table_name: str, shoe_state: dict) -> str:
+    return f"{table_name}:{shoe_state['started_at']}:{shoe_state['raw_result'][:WARMUP_HANDS]}"
+
+
+def _finalize_active_pick_locked(status: str, now: str):
+    global active_pick
+    if active_pick is None:
+        return
+    pnl = active_pick["pnl_units"]
+    finished = {
+        "pick_seq": active_pick["pick_seq"],
+        "table_name": active_pick["table_name"],
+        "picked_at": active_pick["picked_at"],
+        "ended_at": now,
+        "entry_round": active_pick["entry_round"],
+        "exit_round": active_pick["last_processed_round"],
+        "status": status,
+        "bankroll_units": BANKROLL_UNITS,
+        "pnl_units": round(pnl, 2),
+        "pnl_pct": round((pnl / BANKROLL_UNITS) * 100.0, 2),
+        "eval_window": active_pick["eval_window"],
+        "trades": active_pick["trades"],
+    }
+    pick_history.appendleft(finished)
+    _save_pick_history_to_disk()
+    print(
+        f"🎯 Chốt 1 bàn {finished['table_name']} [{status}] | "
+        f"ván {finished['entry_round']}→{finished['exit_round']} | "
+        f"pnl={finished['pnl_units']:+.1f}u ({finished['pnl_pct']:+.2f}%)",
+        flush=True,
+    )
+    active_pick = None
+
+
+def _update_active_pick_locked(now: str):
+    """Theo dõi duy nhất 1 bàn tốt nhất tại một thời điểm; xong bàn này mới chọn bàn khác."""
+    global active_pick, pick_seq_counter
+
+    # Dọn traded_shoe_uids khỏi các shoe đã reset
+    live_uids = {_shoe_uid(t, s) for t, s in active_shoes.items()}
+    traded_shoe_uids.intersection_update(live_uids)
+
+    if active_pick is not None:
+        tname = active_pick["table_name"]
+        state = active_shoes.get(tname)
+        if not state or _shoe_uid(tname, state) != active_pick["shoe_uid"]:
+            _finalize_active_pick_locked("shoe_ended", now)
+        else:
+            step = active_pick["step"]
+            pnl = active_pick["pnl_units"]
+            for p in state["predictions"]:
+                if p["round"] <= active_pick["last_processed_round"]:
+                    continue
+                if p["round"] < active_pick["entry_round"]:
+                    active_pick["last_processed_round"] = p["round"]
+                    continue
+                step, pnl, trade, s_status = _step_martingale(step, pnl, p)
+                active_pick["trades"].append(trade)
+                active_pick["last_processed_round"] = p["round"]
+                active_pick["step"] = step
+                active_pick["pnl_units"] = round(pnl, 2)
+                active_pick["pnl_pct"] = round((pnl / BANKROLL_UNITS) * 100.0, 2)
+                active_pick["updated_at"] = now
+                if s_status != "trading":
+                    _finalize_active_pick_locked(s_status, now)
+                    break
+
+            if active_pick is not None:
+                active_pick["current_round"] = len(state["raw_result"])
+                active_pick["next_bet"] = {
+                    "side": state["next_prediction"],
+                    "step": active_pick["step"] + 1,
+                    "stake": MARTINGALE_STAKES[active_pick["step"]],
+                } if state["next_prediction"] is not None else None
+
+    if active_pick is None:
+        best_candidate = None
+        best_key = None
+        for tname, state in active_shoes.items():
+            hand_count = len(state["raw_result"])
+            if not (EVAL_END_HAND <= hand_count <= MAX_ENTRY_HAND):
+                continue
+            uid = _shoe_uid(tname, state)
+            if uid in traded_shoe_uids:
+                continue
+            if state["next_prediction"] is None:
+                continue
+            strat = _compute_strategy(hand_count, state["predictions"], state["next_prediction"])
+            ew = strat["eval_window"]
+            if not ew["qualified"]:
+                continue
+            rank_key = (ew["win_rate"], -ew["max_lose_streak"], -hand_count)
+            if best_key is None or rank_key > best_key:
+                best_key = rank_key
+                best_candidate = (tname, state, uid, ew)
+
+        if best_candidate is not None:
+            tname, state, uid, ew = best_candidate
+            hand_count = len(state["raw_result"])
+            pick_seq_counter += 1
+            traded_shoe_uids.add(uid)
+            active_pick = {
+                "pick_seq": pick_seq_counter,
+                "table_name": tname,
+                "shoe_uid": uid,
+                "picked_at": now,
+                "updated_at": now,
+                "entry_round": hand_count + 1,
+                "current_round": hand_count,
+                "last_processed_round": hand_count,
+                "status": "trading",
+                "bankroll_units": BANKROLL_UNITS,
+                "take_profit_pct": TAKE_PROFIT_PCT,
+                "pnl_units": 0.0,
+                "pnl_pct": 0.0,
+                "step": 0,
+                "eval_window": ew,
+                "trades": [],
+                "next_bet": {
+                    "side": state["next_prediction"],
+                    "step": 1,
+                    "stake": MARTINGALE_STAKES[0],
+                },
+            }
+            print(
+                f"🎯 Chọn 1 bàn tốt nhất: {tname} | 31-45 win_rate={ew['win_rate']}% "
+                f"mst={ew['max_lose_streak']} | vào từ ván {hand_count + 1}",
+                flush=True,
+            )
 
 
 def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
@@ -713,6 +874,73 @@ def api_signals():
         "totalSignals": len(active_signals),
         "bettingNow": sum(1 for x in active_signals if x["strategy"]["should_bet"]),
         "data": active_signals
+    })
+
+
+def _pick_summary(items: list) -> dict:
+    tp = sum(1 for x in items if x["status"] == "take_profit")
+    sl = sum(1 for x in items if x["status"] == "stop_loss")
+    se = sum(1 for x in items if x["status"] == "shoe_ended")
+    net = round(sum(x["pnl_units"] for x in items), 2)
+    return {
+        "total_picks": len(items),
+        "take_profits": tp,
+        "stop_losses": sl,
+        "shoe_ended": se,
+        "tp_rate_pct": round((tp / len(items)) * 100, 2) if items else 0.0,
+        "total_pnl_units": net,
+    }
+
+
+@app.route("/bcr/best", methods=["GET"])
+def api_best_pick():
+    """Chọn duy nhất 1 bàn có tỉ lệ đúng 31-45 cao nhất để theo dõi chốt lời 30%"""
+    data = fetch_data_with_cache()
+    if data is None and not active_shoes:
+        return jsonify({"error": "Không thể tải dữ liệu"}), 500
+
+    with data_lock:
+        current = dict(active_pick) if active_pick else None
+        if current:
+            current["trades"] = list(current["trades"])
+        hist = list(pick_history)
+
+        waiting_top = []
+        if current is None:
+            for tname, state in active_shoes.items():
+                hc = len(state["raw_result"])
+                if WARMUP_HANDS < hc < EVAL_END_HAND:
+                    st = _compute_strategy(hc, state["predictions"], state["next_prediction"])
+                    waiting_top.append({
+                        "table_name": tname,
+                        "hand_count": hc,
+                        "win_rate_so_far": st["eval_window"]["win_rate"],
+                        "max_lose_streak": st["eval_window"]["max_lose_streak"],
+                    })
+            waiting_top.sort(key=lambda x: (-x["win_rate_so_far"], x["max_lose_streak"], -x["hand_count"]))
+
+    return jsonify({
+        "success": True,
+        "lastUpdate": _utc_now_str(),
+        "active_pick": current,
+        "waiting_top_candidates": waiting_top[:3],
+        "summary": _pick_summary(hist),
+        "recent_picks": hist[:10],
+    })
+
+
+@app.route("/bcr/best/history", methods=["GET"])
+def api_best_history():
+    """Lịch sử toàn bộ các lần đã chọn 1 bàn tốt nhất và kết quả chốt lời/cắt lỗ"""
+    limit = request.args.get("limit", default=50, type=int)
+    limit = max(1, min(limit, HISTORY_MAX_ITEMS))
+    with data_lock:
+        hist = list(pick_history)
+    return jsonify({
+        "success": True,
+        "summary": _pick_summary(hist),
+        "total": len(hist[:limit]),
+        "data": hist[:limit],
     })
 
 
