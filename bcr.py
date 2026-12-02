@@ -26,6 +26,11 @@ PASSWORD = os.environ.get("AUTOB_PASSWORD", "123456")
 CACHE_DURATION = int(os.environ.get("CACHE_DURATION", "5"))
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
+EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
+QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "55.0"))
+MARTINGALE_STAKES = [1, 2, 4, 8]
+BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
+TAKE_PROFIT_PCT = float(os.environ.get("TAKE_PROFIT_PCT", "30.0"))
 HISTORY_MAX_ITEMS = int(os.environ.get("HISTORY_MAX_ITEMS", "500"))
 HISTORY_FILE = os.environ.get("HISTORY_FILE", "/tmp/bcr_shoe_history.json")
 
@@ -101,57 +106,201 @@ def get_csrf_token(html):
     return match.group(1) if match else None
 
 
-def _pick_unique_max(counts: dict):
-    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
-    if ranked[0][1] > ranked[1][1]:
-        return ranked[0][0]
-    return None
-
-
 def predict_next(history: str) -> str:
     """
-    Dự đoán kết quả ván tiếp theo ('B', 'P', hoặc 'T') dựa trên chuỗi kết quả đã thu thập.
-    Giữ nguyên cả T trong mẫu đối sánh N-gram (độ dài 6 -> 1).
+    Weighted Markov trên lịch sử đầy đủ (giữ nguyên cả T trong mẫu đối sánh 5 -> 1),
+    ưu tiên mẫu gần đây và chọn cửa chính ('B' hoặc 'P').
     """
     seq = normalize_result(history)
     if not seq:
         return 'B'
 
-    max_k = min(6, len(seq) - 1)
-    for k in range(max_k, 0, -1):
+    n = len(seq)
+    scores = {'B': 0.0, 'P': 0.0}
+    for k, weight in ((5, 5.0), (4, 4.0), (3, 3.0), (2, 2.0), (1, 1.0)):
+        if n <= k:
+            continue
         pattern = seq[-k:]
-        counts = {'B': 0, 'P': 0, 'T': 0}
-        for i in range(len(seq) - k):
+        for i in range(n - k):
             if seq[i:i + k] == pattern:
                 nxt = seq[i + k]
-                if nxt in counts:
-                    counts[nxt] += 1
-        winner = _pick_unique_max(counts)
-        if winner is not None:
-            return winner
+                if nxt in scores:
+                    recency = 0.5 + 0.5 * (i / n)
+                    scores[nxt] += weight * recency
 
-    totals = {'B': seq.count('B'), 'P': seq.count('P'), 'T': seq.count('T')}
-    winner = _pick_unique_max(totals)
-    return winner if winner is not None else seq[-1]
+    if scores['B'] != scores['P']:
+        return 'B' if scores['B'] > scores['P'] else 'P'
+
+    bp_only = [c for c in seq if c in ('B', 'P')]
+    return bp_only[-1] if bp_only else 'B'
 
 
 def _evaluate_hand(predicted: str, actual: str):
+    if actual == 'T':
+        return "tie_push", None
     is_correct = (predicted == actual)
     return ("win" if is_correct else "lose"), is_correct
 
 
 def _calc_stats(predictions: list) -> dict:
     total = len(predictions)
-    wins = sum(1 for p in predictions if p["correct"] is True)
-    losses = total - wins
-    ties_seen = sum(1 for p in predictions if p["actual"] == "T")
-    win_rate = round((wins / total) * 100, 2) if total > 0 else 0.0
+    wins = sum(1 for p in predictions if p["outcome"] == "win")
+    losses = sum(1 for p in predictions if p["outcome"] == "lose")
+    ties_seen = sum(1 for p in predictions if p["outcome"] == "tie_push")
+    decided = wins + losses
+    win_rate = round((wins / decided) * 100, 2) if decided > 0 else 0.0
     return {
         "total_predicted": total,
         "wins": wins,
         "losses": losses,
         "ties_seen": ties_seen,
         "win_rate": win_rate,
+    }
+
+
+def _compute_strategy(hand_count: int, predictions: list, next_prediction):
+    """
+    Kiểm định cửa sổ ván 31..45 (tỉ lệ thắng >= QUALIFY_MIN_WIN_RATE và không gãy 4 tay),
+    nếu đạt chuẩn thì mô phỏng vào bàn từ ván 46 với gấp thếp 1-2-4-8, chốt lời +30%.
+    """
+    eval_preds = [p for p in predictions if WARMUP_HANDS < p["round"] <= EVAL_END_HAND]
+    e_wins = e_losses = e_ties = cur_streak = max_streak = 0
+    for p in eval_preds:
+        if p["outcome"] == "tie_push":
+            e_ties += 1
+        elif p["outcome"] == "win":
+            e_wins += 1
+            cur_streak = 0
+        else:
+            e_losses += 1
+            cur_streak += 1
+            if cur_streak > max_streak:
+                max_streak = cur_streak
+
+    e_decided = e_wins + e_losses
+    e_win_rate = round((e_wins / e_decided) * 100, 2) if e_decided > 0 else 0.0
+    martingale_survived = max_streak < len(MARTINGALE_STAKES)
+    eval_complete = hand_count >= EVAL_END_HAND
+    qualified = (eval_complete and e_win_rate >= QUALIFY_MIN_WIN_RATE and martingale_survived) if eval_complete else None
+
+    eval_window = {
+        "from_round": WARMUP_HANDS + 1,
+        "to_round": EVAL_END_HAND,
+        "complete": eval_complete,
+        "wins": e_wins,
+        "losses": e_losses,
+        "ties": e_ties,
+        "win_rate": e_win_rate,
+        "min_win_rate": QUALIFY_MIN_WIN_RATE,
+        "max_lose_streak": max_streak,
+        "martingale_4_survived": martingale_survived,
+        "qualified": qualified,
+    }
+
+    if hand_count == 0:
+        phase = "shuffling"
+    elif hand_count < WARMUP_HANDS:
+        phase = "collecting"
+    elif not eval_complete:
+        phase = "evaluating"
+    elif not qualified:
+        phase = "skipped"
+    else:
+        phase = "trading"
+
+    session = {
+        "bankroll_units": BANKROLL_UNITS,
+        "take_profit_pct": TAKE_PROFIT_PCT,
+        "take_profit_units": round(BANKROLL_UNITS * TAKE_PROFIT_PCT / 100.0, 2),
+        "pnl_units": 0.0,
+        "pnl_pct": 0.0,
+        "current_step": 1,
+        "next_stake": MARTINGALE_STAKES[0] if qualified else None,
+        "status": phase,
+        "trades": [],
+    }
+    should_bet = False
+    next_bet = None
+
+    if qualified:
+        step = 0
+        pnl = 0.0
+        trades = []
+        s_status = "trading"
+        for p in predictions:
+            if p["round"] <= EVAL_END_HAND:
+                continue
+            stake = MARTINGALE_STAKES[step]
+            if p["outcome"] == "tie_push":
+                trades.append({
+                    "round": p["round"],
+                    "side": p["predicted"],
+                    "actual": p["actual"],
+                    "step": step + 1,
+                    "stake": stake,
+                    "outcome": "tie_push",
+                    "pnl_delta": 0.0,
+                    "pnl_total": round(pnl, 2),
+                })
+                continue
+
+            if p["outcome"] == "win":
+                pnl += stake
+                trades.append({
+                    "round": p["round"],
+                    "side": p["predicted"],
+                    "actual": p["actual"],
+                    "step": step + 1,
+                    "stake": stake,
+                    "outcome": "win",
+                    "pnl_delta": float(stake),
+                    "pnl_total": round(pnl, 2),
+                })
+                step = 0
+                if (pnl / BANKROLL_UNITS) * 100.0 >= TAKE_PROFIT_PCT:
+                    s_status = "take_profit"
+                    break
+            else:
+                pnl -= stake
+                trades.append({
+                    "round": p["round"],
+                    "side": p["predicted"],
+                    "actual": p["actual"],
+                    "step": step + 1,
+                    "stake": stake,
+                    "outcome": "lose",
+                    "pnl_delta": float(-stake),
+                    "pnl_total": round(pnl, 2),
+                })
+                step += 1
+                if step >= len(MARTINGALE_STAKES):
+                    s_status = "stop_loss"
+                    break
+
+        phase = s_status
+        should_bet = (s_status == "trading" and next_prediction is not None)
+        next_bet = {
+            "side": next_prediction,
+            "step": step + 1,
+            "stake": MARTINGALE_STAKES[step],
+        } if should_bet else None
+
+        session.update({
+            "pnl_units": round(pnl, 2),
+            "pnl_pct": round((pnl / BANKROLL_UNITS) * 100.0, 2),
+            "current_step": (step + 1) if s_status == "trading" else None,
+            "next_stake": MARTINGALE_STAKES[step] if s_status == "trading" else None,
+            "status": s_status,
+            "trades": trades,
+        })
+
+    return {
+        "phase": phase,
+        "qualified": qualified,
+        "should_bet": should_bet,
+        "next_bet": next_bet,
+        "eval_window": eval_window,
+        "session": session,
     }
 
 
@@ -182,15 +331,18 @@ def _archive_completed_shoe(table_name: str, shoe_state: dict):
 
     shoe_seq_counter += 1
     predictions = shoe_state["predictions"]
+    hand_count = len(shoe_state["raw_result"])
+    strategy = _compute_strategy(hand_count, predictions, None)
     archived = {
         "shoe_seq": shoe_seq_counter,
         "table_name": table_name,
         "started_at": shoe_state["started_at"],
         "ended_at": _utc_now_str(),
-        "total_hands": len(shoe_state["raw_result"]),
+        "total_hands": hand_count,
         "warmup_hands": WARMUP_HANDS,
         "raw_result": shoe_state["raw_result"],
         "stats": _calc_stats(predictions),
+        "strategy": strategy,
         "predictions": predictions,
     }
     completed_shoes.appendleft(archived)
@@ -274,6 +426,7 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         status = "predicting"
 
     preds = shoe_state["predictions"]
+    strategy = _compute_strategy(hand_count, preds, shoe_state["next_prediction"])
     return {
         "table_name": table_name,
         "status": status,
@@ -284,6 +437,7 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         "next_round": hand_count + 1,
         "next_prediction": shoe_state["next_prediction"],
         "stats": _calc_stats(preds),
+        "strategy": strategy,
         "predictions": preds,
         "started_at": shoe_state["started_at"],
         "updated_at": shoe_state["updated_at"],
@@ -528,6 +682,38 @@ def api_predict_room(room_id):
         payload = _format_table_prediction(room_id, state)
 
     return jsonify({"success": True, "data": payload})
+
+
+@app.route("/bcr/signals", methods=["GET"])
+def api_signals():
+    """Lọc nhanh các bàn đạt chuẩn 31-45 để vào lệnh (>= ván 46) hoặc đã chốt lời"""
+    data = fetch_data_with_cache()
+    if data is None and not active_shoes:
+        return jsonify({"error": "Không thể tải dữ liệu"}), 500
+
+    with data_lock:
+        formatted = [
+            _format_table_prediction(t, state)
+            for t, state in active_shoes.items()
+        ]
+
+    active_signals = [
+        x for x in formatted
+        if x["strategy"]["should_bet"] or x["strategy"]["phase"] in ("take_profit", "stop_loss")
+    ]
+    active_signals.sort(
+        key=lambda x: (
+            0 if x["strategy"]["should_bet"] else 1,
+            -x["strategy"]["eval_window"]["win_rate"]
+        )
+    )
+    return jsonify({
+        "success": True,
+        "lastUpdate": _utc_now_str(),
+        "totalSignals": len(active_signals),
+        "bettingNow": sum(1 for x in active_signals if x["strategy"]["should_bet"]),
+        "data": active_signals
+    })
 
 
 @app.route("/bcr/history", methods=["GET"])
