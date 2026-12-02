@@ -42,13 +42,14 @@ cached_data = None
 cache_timestamp = None
 is_authenticated = False
 data_lock = threading.Lock()
+fetch_lock = threading.Lock()
 
 # active_shoes[table_name] = {
 #     "raw_result": str,
 #     "started_at": str,
 #     "updated_at": str,
-#     "predictions": [{"round": int, "predicted": "B"|"P", "actual": str, "outcome": str, "correct": bool|None}],
-#     "next_prediction": "B"|"P"|None,
+#     "predictions": [{"round": int, "predicted": "B"|"P"|"T", "actual": str, "outcome": str, "correct": bool}],
+#     "next_prediction": "B"|"P"|"T"|None,
 # }
 active_shoes = {}
 completed_shoes = deque(maxlen=HISTORY_MAX_ITEMS)
@@ -100,55 +101,56 @@ def get_csrf_token(html):
     return match.group(1) if match else None
 
 
+def _pick_unique_max(counts: dict):
+    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    if ranked[0][1] > ranked[1][1]:
+        return ranked[0][0]
+    return None
+
+
 def predict_next(history: str) -> str:
     """
-    Dự đoán kết quả ván tiếp theo ('B' hoặc 'P') dựa trên chuỗi kết quả đã thu thập.
-    Dùng đối sánh mẫu N-gram (độ dài 6 -> 1) trên chuỗi B/P (bỏ qua T).
+    Dự đoán kết quả ván tiếp theo ('B', 'P', hoặc 'T') dựa trên chuỗi kết quả đã thu thập.
+    Giữ nguyên cả T trong mẫu đối sánh N-gram (độ dài 6 -> 1).
     """
-    seq = ''.join(c for c in history if c in ('B', 'P'))
+    seq = normalize_result(history)
     if not seq:
         return 'B'
 
     max_k = min(6, len(seq) - 1)
     for k in range(max_k, 0, -1):
         pattern = seq[-k:]
-        b_count = 0
-        p_count = 0
+        counts = {'B': 0, 'P': 0, 'T': 0}
         for i in range(len(seq) - k):
             if seq[i:i + k] == pattern:
                 nxt = seq[i + k]
-                if nxt == 'B':
-                    b_count += 1
-                elif nxt == 'P':
-                    p_count += 1
-        if b_count != p_count:
-            return 'B' if b_count > p_count else 'P'
+                if nxt in counts:
+                    counts[nxt] += 1
+        winner = _pick_unique_max(counts)
+        if winner is not None:
+            return winner
 
-    b_total = seq.count('B')
-    p_total = seq.count('P')
-    if b_total != p_total:
-        return 'B' if b_total > p_total else 'P'
-    return seq[-1]
+    totals = {'B': seq.count('B'), 'P': seq.count('P'), 'T': seq.count('T')}
+    winner = _pick_unique_max(totals)
+    return winner if winner is not None else seq[-1]
 
 
 def _evaluate_hand(predicted: str, actual: str):
-    if actual == 'T':
-        return "tie", None
     is_correct = (predicted == actual)
     return ("win" if is_correct else "lose"), is_correct
 
 
 def _calc_stats(predictions: list) -> dict:
-    wins = sum(1 for p in predictions if p["outcome"] == "win")
-    losses = sum(1 for p in predictions if p["outcome"] == "lose")
-    ties = sum(1 for p in predictions if p["outcome"] == "tie")
-    decided = wins + losses
-    win_rate = round((wins / decided) * 100, 2) if decided > 0 else 0.0
+    total = len(predictions)
+    wins = sum(1 for p in predictions if p["correct"] is True)
+    losses = total - wins
+    ties_seen = sum(1 for p in predictions if p["actual"] == "T")
+    win_rate = round((wins / total) * 100, 2) if total > 0 else 0.0
     return {
-        "total_predicted": len(predictions),
+        "total_predicted": total,
         "wins": wins,
         "losses": losses,
-        "ties": ties,
+        "ties_seen": ties_seen,
         "win_rate": win_rate,
     }
 
@@ -403,21 +405,29 @@ def fetch_data_with_cache(force=False):
     """Tải dữ liệu gốc từ autob có cache và đồng bộ trạng thái dự đoán"""
     global cached_data, cache_timestamp
 
-    with data_lock:
-        if not force and cache_timestamp and (time.time() - cache_timestamp) < CACHE_DURATION:
-            return cached_data
+    if not force:
+        with data_lock:
+            if cache_timestamp and (time.time() - cache_timestamp) < CACHE_DURATION:
+                return cached_data
+
+    with fetch_lock:
+        if not force:
+            with data_lock:
+                if cache_timestamp and (time.time() - cache_timestamp) < CACHE_DURATION:
+                    return cached_data
 
         data = fetch_autob_data()
-        if not data:
-            if cached_data:
-                print("⚠️ Không có dữ liệu mới, dùng cache cũ", flush=True)
-                return cached_data
-            return None
+        with data_lock:
+            if not data:
+                if cached_data:
+                    print("⚠️ Không có dữ liệu mới, dùng cache cũ", flush=True)
+                    return cached_data
+                return None
 
-        _sync_shoes_locked(data)
-        cached_data = data
-        cache_timestamp = time.time()
-        return cached_data
+            _sync_shoes_locked(data)
+            cached_data = data
+            cache_timestamp = time.time()
+            return cached_data
 
 
 def _poll_loop():
