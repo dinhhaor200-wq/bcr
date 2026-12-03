@@ -29,6 +29,7 @@ WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
 MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "55"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "55.0"))
+MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "4"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
 TAKE_PROFIT_PCT = float(os.environ.get("TAKE_PROFIT_PCT", "30.0"))
@@ -129,6 +130,63 @@ def get_csrf_token(html):
     return match.group(1) if match else None
 
 
+def _derive_road_step(cols: list, k: int):
+    """Tính 1 ô cầu phụ độ trễ k tại cuối cols: 'B' (Đỏ/đều nhịp) hoặc 'P' (Xanh/lệch nhịp)."""
+    c = len(cols) - 1
+    r = len(cols[c])
+    if not ((c == k and r >= 2) or (c > k)):
+        return None
+    if r == 1:
+        return 'B' if len(cols[c - 1]) == len(cols[c - 1 - k]) else 'P'
+    ref_len = len(cols[c - k])
+    return 'P' if ref_len == r - 1 else 'B'
+
+
+def _calc_r1_chop_6(big_eye_boy: str) -> int:
+    tail = big_eye_boy[-6:]
+    return sum(1 for i in range(1, len(tail)) if tail[i] != tail[i - 1])
+
+
+def build_derived_roads(raw_result: str) -> dict:
+    """
+    Dựng Đại lộ (Big Road, bỏ qua T) và 3 bảng cầu phụ theo chuẩn B (Đỏ/thuận) / P (Xanh/lệch):
+    - big_eye_boy (k=1)
+    - small_road (k=2)
+    - cockroach_pig (k=3)
+    """
+    seq = normalize_result(raw_result)
+    cols = []
+    roads = {1: [], 2: [], 3: []}
+
+    for ch in seq:
+        if ch not in ('B', 'P'):
+            continue
+        if not cols or cols[-1][0] != ch:
+            cols.append([ch])
+        else:
+            cols[-1].append(ch)
+        for k in (1, 2, 3):
+            mark = _derive_road_step(cols, k)
+            if mark is not None:
+                roads[k].append(mark)
+
+    r1_str = ''.join(roads[1])
+    r2_str = ''.join(roads[2])
+    r3_str = ''.join(roads[3])
+    tail_all = r1_str[-8:] + r2_str[-8:] + r3_str[-8:]
+    roads_b_pct = round(tail_all.count('B') / len(tail_all) * 100.0, 2) if tail_all else 0.0
+
+    return {
+        "bead_road": seq,
+        "big_road_cols": [''.join(c) for c in cols],
+        "big_eye_boy": r1_str,
+        "small_road": r2_str,
+        "cockroach_pig": r3_str,
+        "r1_chop_6": _calc_r1_chop_6(r1_str),
+        "roads_b_pct": roads_b_pct,
+    }
+
+
 def predict_next(history: str) -> str:
     """
     Weighted Markov trên lịch sử đầy đủ (giữ nguyên cả T trong mẫu đối sánh 5 -> 1),
@@ -181,11 +239,13 @@ def _calc_stats(predictions: list) -> dict:
     }
 
 
-def _compute_strategy(hand_count: int, predictions: list, next_prediction):
+def _compute_strategy(raw_result: str, predictions: list, next_prediction):
     """
-    Kiểm định cửa sổ ván 31..45 (tỉ lệ thắng >= QUALIFY_MIN_WIN_RATE và không gãy 4 tay),
+    Kiểm định cửa sổ ván 31..45 (tỉ lệ thắng >= QUALIFY_MIN_WIN_RATE, không gãy 4 tay,
+    và cầu phụ Big Eye Boy không đảo loạn 5/5 lần ở r1_chop_6),
     nếu đạt chuẩn thì mô phỏng vào bàn từ ván 46 với gấp thếp 1-2-4-8, chốt lời +30%.
     """
+    hand_count = len(raw_result)
     eval_preds = [p for p in predictions if WARMUP_HANDS < p["round"] <= EVAL_END_HAND]
     e_wins = e_losses = e_ties = cur_streak = max_streak = 0
     for p in eval_preds:
@@ -204,7 +264,17 @@ def _compute_strategy(hand_count: int, predictions: list, next_prediction):
     e_win_rate = round((e_wins / e_decided) * 100, 2) if e_decided > 0 else 0.0
     martingale_survived = max_streak < len(MARTINGALE_STAKES)
     eval_complete = hand_count >= EVAL_END_HAND
-    qualified = (eval_complete and e_win_rate >= QUALIFY_MIN_WIN_RATE and martingale_survived) if eval_complete else None
+
+    eval_roads = build_derived_roads(raw_result[:EVAL_END_HAND])
+    r1_chop_6 = eval_roads["r1_chop_6"]
+    roads_stable = r1_chop_6 <= MAX_R1_CHOP_6
+
+    qualified = (
+        eval_complete
+        and e_win_rate >= QUALIFY_MIN_WIN_RATE
+        and martingale_survived
+        and roads_stable
+    ) if eval_complete else None
 
     eval_window = {
         "from_round": WARMUP_HANDS + 1,
@@ -217,6 +287,10 @@ def _compute_strategy(hand_count: int, predictions: list, next_prediction):
         "min_win_rate": QUALIFY_MIN_WIN_RATE,
         "max_lose_streak": max_streak,
         "martingale_4_survived": martingale_survived,
+        "r1_chop_6": r1_chop_6,
+        "max_r1_chop_6": MAX_R1_CHOP_6,
+        "roads_stable": roads_stable,
+        "roads_b_pct": eval_roads["roads_b_pct"],
         "qualified": qualified,
     }
 
@@ -360,7 +434,7 @@ def _archive_completed_shoe(table_name: str, shoe_state: dict):
     shoe_seq_counter += 1
     predictions = shoe_state["predictions"]
     hand_count = len(shoe_state["raw_result"])
-    strategy = _compute_strategy(hand_count, predictions, None)
+    strategy = _compute_strategy(shoe_state["raw_result"], predictions, None)
     archived = {
         "shoe_seq": shoe_seq_counter,
         "table_name": table_name,
@@ -532,11 +606,11 @@ def _update_active_pick_locked(now: str):
                 continue
             if state["next_prediction"] is None:
                 continue
-            strat = _compute_strategy(hand_count, state["predictions"], state["next_prediction"])
+            strat = _compute_strategy(state["raw_result"], state["predictions"], state["next_prediction"])
             ew = strat["eval_window"]
             if not ew["qualified"]:
                 continue
-            rank_key = (ew["win_rate"], -ew["max_lose_streak"], -hand_count)
+            rank_key = (ew["win_rate"], -ew["r1_chop_6"], -ew["max_lose_streak"], -hand_count)
             if best_key is None or rank_key > best_key:
                 best_key = rank_key
                 best_candidate = (tname, state, uid, ew)
@@ -587,7 +661,7 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         status = "predicting"
 
     preds = shoe_state["predictions"]
-    strategy = _compute_strategy(hand_count, preds, shoe_state["next_prediction"])
+    strategy = _compute_strategy(raw, preds, shoe_state["next_prediction"])
     return {
         "table_name": table_name,
         "status": status,
@@ -599,6 +673,7 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         "next_prediction": shoe_state["next_prediction"],
         "stats": _calc_stats(preds),
         "strategy": strategy,
+        "derived_roads": build_derived_roads(raw),
         "predictions": preds,
         "started_at": shoe_state["started_at"],
         "updated_at": shoe_state["updated_at"],
@@ -910,14 +985,15 @@ def api_best_pick():
             for tname, state in active_shoes.items():
                 hc = len(state["raw_result"])
                 if WARMUP_HANDS < hc < EVAL_END_HAND:
-                    st = _compute_strategy(hc, state["predictions"], state["next_prediction"])
+                    st = _compute_strategy(state["raw_result"], state["predictions"], state["next_prediction"])
                     waiting_top.append({
                         "table_name": tname,
                         "hand_count": hc,
                         "win_rate_so_far": st["eval_window"]["win_rate"],
+                        "r1_chop_6": st["eval_window"]["r1_chop_6"],
                         "max_lose_streak": st["eval_window"]["max_lose_streak"],
                     })
-            waiting_top.sort(key=lambda x: (-x["win_rate_so_far"], x["max_lose_streak"], -x["hand_count"]))
+            waiting_top.sort(key=lambda x: (-x["win_rate_so_far"], x["r1_chop_6"], x["max_lose_streak"], -x["hand_count"]))
 
     return jsonify({
         "success": True,
@@ -942,6 +1018,37 @@ def api_best_history():
         "total": len(hist[:limit]),
         "data": hist[:limit],
     })
+
+
+@app.route("/bcr/roads", methods=["GET"])
+def api_roads_all():
+    """Trả về 3 bảng cầu phụ (Big Eye Boy, Small Road, Cockroach Pig) và chỉ số ổn định"""
+    raw_param = request.args.get("raw")
+    if raw_param is not None:
+        return jsonify({"success": True, "data": build_derived_roads(raw_param)})
+
+    data = fetch_data_with_cache()
+    if data is None and not active_shoes:
+        return jsonify({"error": "Không thể tải dữ liệu"}), 500
+
+    with data_lock:
+        rows = [
+            {"table_name": t, "hand_count": len(s["raw_result"]), **build_derived_roads(s["raw_result"])}
+            for t, s in active_shoes.items()
+        ]
+    return jsonify({"success": True, "lastUpdate": _utc_now_str(), "total": len(rows), "data": rows})
+
+
+@app.route("/bcr/roads/<room_id>", methods=["GET"])
+def api_roads_room(room_id):
+    """3 bảng cầu phụ và chỉ số ổn định của riêng 1 phòng"""
+    fetch_data_with_cache()
+    with data_lock:
+        state = active_shoes.get(room_id)
+        if not state:
+            return jsonify({"error": f"Không tìm thấy phòng {room_id}"}), 404
+        payload = {"table_name": room_id, "hand_count": len(state["raw_result"]), **build_derived_roads(state["raw_result"])}
+    return jsonify({"success": True, "data": payload})
 
 
 @app.route("/bcr/history", methods=["GET"])
