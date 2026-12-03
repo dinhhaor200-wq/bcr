@@ -3,203 +3,273 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BCR Auto Monitor &amp; Bet Tracker</title>
+  <title>BCR Pro — Real-time Baccarat Monitor</title>
   <style>
     :root {
-      --bg: #0b0f17;
-      --panel: #131a26;
-      --panel-2: #1a2333;
-      --border: #253248;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
+      --bg: #070b12;
+      --bg-glow: radial-gradient(circle at 18% 0%, rgba(59, 130, 246, 0.12), transparent 42%),
+                 radial-gradient(circle at 85% 10%, rgba(16, 185, 129, 0.08), transparent 40%);
+      --panel: rgba(17, 24, 39, 0.88);
+      --panel-solid: #111827;
+      --panel-2: #182234;
+      --panel-3: #0d1422;
+      --border: #243247;
+      --border-hi: #384e70;
+      --text: #eef3fb;
+      --muted: #8a9bb5;
       --red: #ef4444;
-      --red-dim: rgba(239, 68, 68, 0.16);
+      --red-soft: rgba(239, 68, 68, 0.14);
       --blue: #3b82f6;
-      --blue-dim: rgba(59, 130, 246, 0.16);
-      --green: #22c55e;
-      --green-dim: rgba(34, 197, 94, 0.15);
+      --blue-soft: rgba(59, 130, 246, 0.14);
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.15);
       --amber: #f59e0b;
-      --amber-dim: rgba(245, 158, 11, 0.15);
+      --amber-soft: rgba(245, 158, 11, 0.15);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
       background: var(--bg);
+      background-image: var(--bg-glow);
+      background-attachment: fixed;
       color: var(--text);
       line-height: 1.45;
+      font-variant-numeric: tabular-nums;
     }
-    .wrap { max-width: 1360px; margin: 0 auto; padding: 18px; }
+    .wrap { max-width: 1420px; margin: 0 auto; padding: 16px; }
+
+    /* Topbar */
     .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
-      justify-content: space-between;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 16px;
-      margin-bottom: 16px;
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+      background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 14px;
+      padding: 12px 16px; margin-bottom: 16px;
+      position: sticky; top: 10px; z-index: 30;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; letter-spacing: -0.01em; }
+    .logo-mark {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg, #ef4444, #3b82f6);
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 13px; font-weight: 900; color: #fff;
+    }
+    .live-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--green-soft); border: 1px solid rgba(16, 185, 129, 0.35);
+      color: var(--green); padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .live-pill.err {
+      background: var(--red-soft); border-color: rgba(239, 68, 68, 0.4); color: var(--red);
+    }
     .dot-live {
-      width: 10px; height: 10px; border-radius: 50%;
-      background: var(--green); box-shadow: 0 0 10px var(--green);
-      animation: pulse 1.6s infinite;
+      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
+      box-shadow: 0 0 8px var(--green); animation: pulse 1.5s infinite;
     }
-    .dot-live.err { background: var(--red); box-shadow: 0 0 10px var(--red); animation: none; }
-    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .live-pill.err .dot-live { background: var(--red); box-shadow: none; animation: none; }
+    @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.85); } }
+
     .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    input, select, button {
-      background: var(--panel-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 10px;
-      font-size: 13px;
+    input, button {
+      background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 9px;
+      padding: 7px 11px; font-size: 12.5px; outline: none;
     }
-    input[type="number"] { width: 105px; }
-    input.url-input { width: 280px; }
-    button { cursor: pointer; font-weight: 600; transition: 0.15s; }
-    button:hover { border-color: #4b658f; background: #212d42; }
-    button.active { border-color: var(--green); color: var(--green); background: var(--green-dim); }
+    input:focus { border-color: var(--blue); }
+    input[type="number"] { width: 96px; }
+    input.url-input { width: 255px; }
+    button { cursor: pointer; font-weight: 600; transition: all 0.15s ease; }
+    button:hover { border-color: var(--border-hi); background: #212e45; }
+    button.primary { background: rgba(59, 130, 246, 0.18); border-color: rgba(59, 130, 246, 0.5); color: #93c5fd; }
+    button.primary:hover { background: rgba(59, 130, 246, 0.28); }
+    button.active { border-color: var(--green); color: var(--green); background: var(--green-soft); }
     .muted { color: var(--muted); font-size: 12px; }
 
-    .grid-top {
-      display: grid;
-      grid-template-columns: 1.5fr 1fr;
-      gap: 16px;
-      margin-bottom: 16px;
-    }
-    @media (max-width: 980px) { .grid-top { grid-template-columns: 1fr; } }
-
+    /* Cards & Layout */
+    .grid-top { display: grid; grid-template-columns: 1.55fr 1fr; gap: 16px; margin-bottom: 16px; }
+    @media (max-width: 1020px) { .grid-top { grid-template-columns: 1fr; } }
     .card {
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
+      background: var(--panel); backdrop-filter: blur(8px);
+      border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
     }
     .card-title {
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 12px; font-weight: 700; font-size: 14px; color: #cbd5e1;
-      text-transform: uppercase; letter-spacing: 0.04em;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+      margin-bottom: 12px; font-weight: 700; font-size: 13px; color: #cbd5e1;
+      text-transform: uppercase; letter-spacing: 0.05em;
     }
 
+    /* Badges */
     .badge {
       display: inline-flex; align-items: center; gap: 5px;
       padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
-      text-transform: uppercase;
+      text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap;
     }
-    .b-green { background: var(--green-dim); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
-    .b-red { background: var(--red-dim); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
-    .b-blue { background: var(--blue-dim); color: var(--blue); border: 1px solid rgba(59,130,246,0.35); }
-    .b-amber { background: var(--amber-dim); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
-    .b-muted { background: #1e293b; color: var(--muted); border: 1px solid var(--border); }
+    .b-green { background: var(--green-soft); color: var(--green); border: 1px solid rgba(16,185,129,0.35); }
+    .b-red { background: var(--red-soft); color: #f87171; border: 1px solid rgba(239,68,68,0.35); }
+    .b-blue { background: var(--blue-soft); color: #60a5fa; border: 1px solid rgba(59,130,246,0.35); }
+    .b-amber { background: var(--amber-soft); color: #fbbf24; border: 1px solid rgba(245,158,11,0.35); }
+    .b-muted { background: #1c2638; color: var(--muted); border: 1px solid var(--border); }
 
+    /* Hero Bet Panel */
     .hero-bet {
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 16px;
-      align-items: center;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 14px;
+      display: grid; grid-template-columns: auto 1fr; gap: 16px; align-items: center;
+      background: linear-gradient(145deg, #172133, #111827);
+      border: 1px solid var(--border-hi); border-radius: 12px; padding: 16px; margin-bottom: 14px;
     }
+    @media (max-width: 600px) { .hero-bet { grid-template-columns: 1fr; text-align: center; } .side-pill { margin: 0 auto; } }
     .side-pill {
-      width: 110px; height: 110px; border-radius: 16px;
+      width: 108px; height: 108px; border-radius: 16px;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
-      font-weight: 800; font-size: 34px; letter-spacing: 1px;
+      font-weight: 900; font-size: 36px; letter-spacing: 1px;
+      box-shadow: inset 0 0 22px rgba(0, 0, 0, 0.3);
     }
-    .side-pill.B { background: var(--red-dim); color: #ff6b6b; border: 2px solid var(--red); }
-    .side-pill.P { background: var(--blue-dim); color: #60a5fa; border: 2px solid var(--blue); }
-    .side-pill small { font-size: 11px; font-weight: 600; opacity: 0.9; margin-top: 2px; }
+    .side-pill.B { background: var(--red-soft); color: #ff6b6b; border: 2px solid var(--red); }
+    .side-pill.P { background: var(--blue-soft); color: #60a5fa; border: 2px solid var(--blue); }
+    .side-pill.none { background: var(--panel-3); color: var(--muted); border: 2px dashed var(--border); font-size: 24px; }
+    .side-pill small { font-size: 10.5px; font-weight: 700; opacity: 0.9; margin-top: 2px; letter-spacing: 0.08em; }
 
     .bet-meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-    @media (max-width: 640px) { .bet-meta { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 680px) { .bet-meta { grid-template-columns: repeat(2, 1fr); } }
     .stat-box {
-      background: rgba(11, 15, 23, 0.55);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 11px;
+      background: var(--panel-3); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 11px;
     }
     .stat-box .lbl { font-size: 11px; color: var(--muted); }
-    .stat-box .val { font-size: 17px; font-weight: 700; margin-top: 2px; }
+    .stat-box .val { font-size: 16px; font-weight: 700; margin-top: 2px; }
     .pos { color: var(--green); }
-    .neg { color: var(--red); }
+    .neg { color: #f87171; }
 
     .progress-wrap {
-      margin: 10px 0 14px;
-      background: #0b0f17; border: 1px solid var(--border);
-      border-radius: 999px; height: 12px; overflow: hidden;
+      margin: 10px 0 14px; background: var(--panel-3); border: 1px solid var(--border);
+      border-radius: 999px; height: 10px; overflow: hidden;
     }
     .progress-bar {
-      height: 100%; background: linear-gradient(90deg, #3b82f6, #22c55e);
-      transition: width 0.3s ease;
+      height: 100%; background: linear-gradient(90deg, #3b82f6, #10b981);
+      transition: width 0.35s ease;
     }
 
-    .roads-box {
-      display: flex; flex-direction: column; gap: 8px;
-      background: #0e1420; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-      margin-bottom: 14px;
+    /* Casino 6-row Road Matrices */
+    .roads-panel {
+      display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; margin-bottom: 14px;
     }
-    .road-row { display: flex; align-items: center; gap: 10px; }
-    .road-lbl { width: 115px; flex-shrink: 0; font-size: 12px; color: var(--muted); font-weight: 600; }
-    .dots { display: flex; flex-wrap: wrap; gap: 4px; }
+    @media (max-width: 900px) { .roads-panel { grid-template-columns: 1fr; } }
+    .road-card {
+      background: var(--panel-3); border: 1px solid var(--border); border-radius: 10px; padding: 10px;
+    }
+    .road-card-hd {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 8px;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .road-scroll { overflow-x: auto; padding-bottom: 4px; }
+    .matrix {
+      display: inline-grid; grid-auto-flow: column; grid-template-rows: repeat(6, 20px);
+      gap: 2px; background: #0a101b; padding: 4px; border-radius: 6px; border: 1px solid #1b273b;
+    }
+    .matrix.mini { grid-template-rows: repeat(6, 13px); gap: 1.5px; }
+    .cell {
+      width: 20px; height: 20px; border-radius: 3px;
+      background: rgba(255, 255, 255, 0.02);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .matrix.mini .cell { width: 13px; height: 13px; }
+    .bead-strip {
+      display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px;
+    }
     .dot {
-      width: 16px; height: 16px; border-radius: 50%;
+      width: 18px; height: 18px; border-radius: 50%;
       display: inline-flex; align-items: center; justify-content: center;
-      font-size: 9px; font-weight: 800; color: #fff;
+      font-size: 9.5px; font-weight: 800; color: #fff;
     }
     .dot.B { background: #dc2626; }
     .dot.P { background: #2563eb; }
     .dot.T { background: #16a34a; }
-    .dot.sm { width: 12px; height: 12px; font-size: 0; }
-    .dot.sm.B { background: transparent; border: 2.5px solid #ef4444; }
-    .dot.sm.P { background: transparent; border: 2.5px solid #3b82f6; }
-    .dot.solid-sm { width: 12px; height: 12px; font-size: 0; }
+    .ring-B { width: 15px; height: 15px; border-radius: 50%; border: 3px solid #ef4444; }
+    .ring-P { width: 15px; height: 15px; border-radius: 50%; border: 3px solid #3b82f6; }
+    .mini-ring-B { width: 10px; height: 10px; border-radius: 50%; border: 2px solid #ef4444; }
+    .mini-ring-P { width: 10px; height: 10px; border-radius: 50%; border: 2px solid #3b82f6; }
+    .mini-dot-B { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
+    .mini-dot-P { width: 10px; height: 10px; border-radius: 50%; background: #3b82f6; }
+    .slash-B { width: 10px; height: 2.5px; background: #ef4444; transform: rotate(-45deg); border-radius: 2px; }
+    .slash-P { width: 10px; height: 2.5px; background: #3b82f6; transform: rotate(-45deg); border-radius: 2px; }
 
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .derived-stack { display: flex; flex-direction: column; gap: 8px; }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 600; }
+    th {
+      color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 700;
+      background: var(--panel-solid); position: sticky; top: 0; z-index: 2;
+    }
     tr:last-child td { border-bottom: none; }
-    .scroll-table { max-height: 280px; overflow-y: auto; }
+    tr.clickable:hover { background: rgba(59, 130, 246, 0.08); cursor: pointer; }
+    tr.row-latest { background: rgba(59, 130, 246, 0.12); }
+    .scroll-table { max-height: 310px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-3); }
 
-    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
     .tables-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-      gap: 10px;
-      margin-top: 12px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+      gap: 10px; margin-top: 12px;
     }
     .t-card {
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px;
-      cursor: pointer;
-      transition: 0.15s;
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.15s ease;
     }
-    .t-card:hover { border-color: #4b658f; }
+    .t-card:hover { border-color: var(--blue); transform: translateY(-2px); }
     .t-card.picked { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
     .t-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
     .t-name { font-weight: 800; font-size: 15px; }
+    .mini-dots { display: flex; gap: 3px; margin-top: 7px; flex-wrap: wrap; }
+    .mini-dots .d { width: 8px; height: 8px; border-radius: 50%; }
+    .mini-dots .d.B { background: #ef4444; }
+    .mini-dots .d.P { background: #3b82f6; }
+    .mini-dots .d.T { background: #10b981; }
+
     .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; }
     .empty-state {
-      padding: 26px; text-align: center; color: var(--muted);
-      background: var(--panel-2); border: 1px dashed var(--border); border-radius: 10px;
+      padding: 24px; text-align: center; color: var(--muted);
+      background: var(--panel-3); border: 1px dashed var(--border); border-radius: 10px;
     }
+
+    /* Detail View */
+    .detail-bar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .room-pills {
+      display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px; max-width: 100%;
+    }
+    .room-pill {
+      padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 700;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+      cursor: pointer; white-space: nowrap;
+    }
+    .room-pill:hover { color: var(--text); border-color: var(--border-hi); }
+    .room-pill.active { background: var(--blue-soft); border-color: var(--blue); color: #93c5fd; }
+    .room-pill.trading::after { content: " •"; color: var(--green); }
+    .detail-split { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    @media (max-width: 1020px) { .detail-split { grid-template-columns: 1fr; } }
+    .chart-box {
+      background: var(--panel-3); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px; margin-bottom: 14px;
+    }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="topbar">
       <div class="brand">
-        <span id="liveDot" class="dot-live"></span>
-        <span>BCR Auto Monitor</span>
-        <span id="lastSync" class="muted">đang kết nối...</span>
+        <span class="logo-mark">B</span>
+        <span>BCR Pro Monitor</span>
+        <span id="livePill" class="live-pill">
+          <span class="dot-live"></span>
+          <span id="lastSync">đang kết nối...</span>
+        </span>
       </div>
       <div class="controls">
         <label class="muted">API:
@@ -210,45 +280,62 @@
         </label>
         <button id="btnSound">Âm báo: TẮT</button>
         <button id="btnPause">Tạm dừng</button>
-        <button id="btnRefresh">Làm mới</button>
+        <button id="btnRefresh" class="primary">Làm mới</button>
       </div>
     </div>
 
-    <div class="grid-top">
-      <div class="card">
-        <div class="card-title">
-          <span>Bàn Tốt Nhất Đang Theo (/bcr/best)</span>
-          <span id="pickBadge" class="badge b-muted">ĐANG CHỜ</span>
+    <!-- OVERVIEW VIEW -->
+    <div id="overviewView">
+      <div class="grid-top">
+        <div class="card">
+          <div class="card-title">
+            <span>Bàn Tốt Nhất Đang Theo (/bcr/best)</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="pickBadge" class="badge b-muted">ĐANG CHỜ</span>
+              <button id="btnOpenBestDetail" class="primary hidden">Chi tiết bàn →</button>
+            </div>
+          </div>
+          <div id="bestHero"></div>
         </div>
-        <div id="bestHero"></div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Tổng Kết Lọc 1 Bàn</span>
+            <span class="muted">Mục tiêu +30% • Gấp thếp 4 tay (1-2-4-8)</span>
+          </div>
+          <div id="summaryBox" class="kpi-grid"></div>
+          <div class="card-title" style="margin-top:8px;">
+            <span>Lịch Sử Chốt Bàn (/bcr/best/history)</span>
+            <span class="muted">Bấm vào dòng để xem bàn</span>
+          </div>
+          <div id="pickHistoryBox" class="scroll-table" style="max-height: 290px;"></div>
+        </div>
       </div>
 
       <div class="card">
         <div class="card-title">
-          <span>Tổng Kết Lọc 1 Bàn</span>
-          <span class="muted">Mục tiêu +30% / 4 tay (1-2-4-8)</span>
+          <span>30 Bàn Trực Tiếp (Bấm vào bàn bất kỳ để theo dõi chi tiết Real-Time)</span>
+          <div class="filter-bar">
+            <button class="filter-btn active" data-filter="all">Tất cả</button>
+            <button class="filter-btn" data-filter="trading">Đang đánh</button>
+            <button class="filter-btn" data-filter="evaluating">Đang xét 31–45</button>
+            <button class="filter-btn" data-filter="collecting">Thu thập 1–30</button>
+            <button class="filter-btn" data-filter="take_profit">Chốt lời</button>
+            <button class="filter-btn" data-filter="skipped">Bỏ qua</button>
+          </div>
         </div>
-        <div id="summaryBox" class="kpi-grid"></div>
-        <div class="card-title" style="margin-top:8px;">
-          <span>Lịch Sử Chốt Bàn (/bcr/best/history)</span>
-        </div>
-        <div id="pickHistoryBox" class="scroll-table"></div>
+        <div id="tablesGrid" class="tables-grid"></div>
       </div>
     </div>
 
-    <div class="card" style="margin-bottom: 16px;">
-      <div class="card-title">
-        <span>30 Bàn Trực Tiếp &amp; Trạng Thái Lọc 31–45</span>
-        <div class="filter-bar">
-          <button class="filter-btn active" data-filter="all">Tất cả</button>
-          <button class="filter-btn" data-filter="trading">Đang đánh</button>
-          <button class="filter-btn" data-filter="evaluating">Đang xét 31–45</button>
-          <button class="filter-btn" data-filter="collecting">Thu thập 1–30</button>
-          <button class="filter-btn" data-filter="take_profit">Chốt lời</button>
-          <button class="filter-btn" data-filter="skipped">Bỏ qua</button>
-        </div>
+    <!-- ROOM DETAIL VIEW -->
+    <div id="detailView" class="hidden">
+      <div class="detail-bar">
+        <button id="btnBackOverview" class="primary">← Quay lại tổng quan</button>
+        <div id="roomSwitcher" class="room-pills"></div>
       </div>
-      <div id="tablesGrid" class="tables-grid"></div>
+
+      <div id="detailContent"></div>
     </div>
   </div>
 
@@ -259,6 +346,8 @@
     const btnSound = document.getElementById("btnSound");
     const btnPause = document.getElementById("btnPause");
     const btnRefresh = document.getElementById("btnRefresh");
+    const btnBackOverview = document.getElementById("btnBackOverview");
+    const btnOpenBestDetail = document.getElementById("btnOpenBestDetail");
 
     const initBase = localStorage.getItem("bcr_api_base") ||
       (location.protocol.startsWith("http") ? location.origin : DEFAULT_RAILWAY);
@@ -268,9 +357,59 @@
     let paused = false;
     let soundOn = localStorage.getItem("bcr_sound") === "1";
     let activeFilter = "all";
+    let selectedRoomId = getRoomFromHash();
     let lastStateSig = "";
+    let lastRoomSig = "";
     let cachedBest = null;
     let cachedPredict = null;
+    let cachedRoomDetail = null;
+    let cachedRoomHistory = null;
+
+    function getRoomFromHash() {
+      const m = location.hash.match(/room=([^&]+)/);
+      return m ? decodeURIComponent(m[1]) : null;
+    }
+
+    function openRoom(roomId) {
+      selectedRoomId = roomId;
+      location.hash = `room=${encodeURIComponent(roomId)}`;
+      cachedRoomDetail = null;
+      cachedRoomHistory = null;
+      lastRoomSig = "";
+      toggleViews();
+      pollAll();
+    }
+
+    function closeRoom() {
+      selectedRoomId = null;
+      history.replaceState(null, "", location.pathname + location.search);
+      toggleViews();
+      renderOverview();
+    }
+
+    window.addEventListener("hashchange", () => {
+      selectedRoomId = getRoomFromHash();
+      toggleViews();
+      if (selectedRoomId) pollAll();
+    });
+
+    function toggleViews() {
+      const ov = document.getElementById("overviewView");
+      const dv = document.getElementById("detailView");
+      if (selectedRoomId) {
+        ov.classList.add("hidden");
+        dv.classList.remove("hidden");
+      } else {
+        dv.classList.add("hidden");
+        ov.classList.remove("hidden");
+      }
+    }
+    toggleViews();
+
+    btnBackOverview.onclick = closeRoom;
+    btnOpenBestDetail.onclick = () => {
+      if (cachedBest && cachedBest.active_pick) openRoom(cachedBest.active_pick.table_name);
+    };
 
     function updateSoundBtn() {
       btnSound.textContent = soundOn ? "Âm báo: BẬT" : "Âm báo: TẮT";
@@ -282,7 +421,7 @@
       soundOn = !soundOn;
       localStorage.setItem("bcr_sound", soundOn ? "1" : "0");
       updateSoundBtn();
-      if (soundOn) beep(660, 120);
+      if (soundOn) beep(660, 110);
     };
     btnPause.onclick = () => {
       paused = !paused;
@@ -308,7 +447,7 @@
       };
     });
 
-    function beep(freq = 880, ms = 160) {
+    function beep(freq = 880, ms = 140) {
       if (!soundOn) return;
       try {
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -324,14 +463,7 @@
 
     function fmtMoney(units) {
       const unitVal = parseFloat(unitInput.value) || 1;
-      const val = units * unitVal;
-      return val.toLocaleString("vi-VN", { maximumFractionDigits: 0 });
-    }
-
-    function renderDots(str, cls = "") {
-      if (!str) return `<span class="muted">—</span>`;
-      const tail = str.slice(-36);
-      return tail.split("").map(ch => `<span class="dot ${cls} ${ch}">${cls ? "" : ch}</span>`).join("");
+      return (units * unitVal).toLocaleString("vi-VN", { maximumFractionDigits: 0 });
     }
 
     function phaseBadge(phase) {
@@ -343,13 +475,117 @@
         collecting: ["b-blue", "THU THẬP 1–30"],
         shuffling: ["b-muted", "ĐANG XÀO"],
         skipped: ["b-muted", "BỎ QUA"],
-        shoe_ended: ["b-muted", "HẾT BÀN"]
+        shoe_ended: ["b-muted", "HẾT BÀN"],
+        predicting: ["b-blue", "ĐANG DỰ ĐOÁN"]
       };
       const [c, lbl] = map[phase] || ["b-muted", phase];
       return `<span class="badge ${c}">${lbl}</span>`;
     }
 
-    function renderBest() {
+    /* Dựng lưới 6 hàng chuẩn Casino (Big Road & 3 bảng phụ) */
+    function buildMatrixCols(seq, kind) {
+      const grid = []; // grid[col][row 0..5]
+      const ensureCol = (c) => { while (grid.length <= c) grid.push([null, null, null, null, null, null]); };
+      const clean = (seq || "").split("").filter(ch => ch === "B" || ch === "P");
+      let colIdx = -1;
+      let prevCh = null;
+      let curCol = 0;
+      let curRow = 0;
+
+      for (const ch of clean) {
+        if (ch !== prevCh) {
+          colIdx++;
+          curCol = colIdx;
+          curRow = 0;
+          ensureCol(curCol);
+          grid[curCol][curRow] = ch;
+          prevCh = ch;
+        } else {
+          if (curRow + 1 < 6 && (!grid[curCol] || grid[curCol][curRow + 1] === null)) {
+            curRow++;
+          } else {
+            curCol++;
+          }
+          ensureCol(curCol);
+          grid[curCol][curRow] = ch;
+        }
+      }
+      if (!grid.length) return `<span class="muted">Chưa đủ dữ liệu</span>`;
+      const minCols = kind === "big" ? Math.max(grid.length, 18) : Math.max(grid.length, 16);
+      ensureCol(minCols - 1);
+
+      const cellHtml = (val) => {
+        if (!val) return `<div class="cell"></div>`;
+        if (kind === "big") return `<div class="cell"><div class="ring-${val}"></div></div>`;
+        if (kind === "eye") return `<div class="cell"><div class="mini-ring-${val}"></div></div>`;
+        if (kind === "small") return `<div class="cell"><div class="mini-dot-${val}"></div></div>`;
+        return `<div class="cell"><div class="slash-${val}"></div></div>`;
+      };
+
+      let html = `<div class="matrix ${kind === "big" ? "" : "mini"}">`;
+      for (const col of grid) {
+        for (let r = 0; r < 6; r++) html += cellHtml(col[r]);
+      }
+      html += `</div>`;
+      return html;
+    }
+
+    function renderRoadsSection(raw, roads) {
+      const colsStr = (roads.big_road_cols || []).join("");
+      const bead = (raw || roads.bead_road || "").split("").map((ch, idx) =>
+        `<span class="dot ${ch}" title="Ván ${idx + 1}: ${ch}">${ch}</span>`
+      ).join("");
+
+      return `
+        <div class="roads-panel">
+          <div class="road-card">
+            <div class="road-card-hd">
+              <span>Đại Lộ (Big Road) • ${colsStr.length} tay B/P</span>
+              <span class="muted">Đỏ=B • Xanh=P</span>
+            </div>
+            <div class="road-scroll">${buildMatrixCols(colsStr, "big")}</div>
+            <div class="road-card-hd" style="margin-top:10px;margin-bottom:4px;">
+              <span>Bead Road (Theo thứ tự ván 1 → ${(raw || "").length})</span>
+            </div>
+            <div class="bead-strip">${bead || '<span class="muted">—</span>'}</div>
+          </div>
+
+          <div class="derived-stack">
+            <div class="road-card">
+              <div class="road-card-hd">
+                <span>1. Big Eye Boy (Đại Nhãn)</span>
+                <span>Đảo 6 ô: <b>${roads.r1_chop_6 ?? 0}</b></span>
+              </div>
+              <div class="road-scroll">${buildMatrixCols(roads.big_eye_boy || "", "eye")}</div>
+            </div>
+            <div class="road-card">
+              <div class="road-card-hd">
+                <span>2. Small Road (Tiểu Lộ)</span>
+                <span>Đỏ 3 bảng: <b>${roads.roads_b_pct ?? 0}%</b></span>
+              </div>
+              <div class="road-scroll">${buildMatrixCols(roads.small_road || "", "small")}</div>
+            </div>
+            <div class="road-card">
+              <div class="road-card-hd">
+                <span>3. Cockroach Pig (Gián Nhỏ)</span>
+                <span>${(roads.cockroach_pig || "").length} ô</span>
+              </div>
+              <div class="road-scroll">${buildMatrixCols(roads.cockroach_pig || "", "cockroach")}</div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function preserveScroll(el, renderFn) {
+      if (!el) return renderFn();
+      const top = el.scrollTop;
+      const left = el.scrollLeft;
+      renderFn();
+      el.scrollTop = top;
+      el.scrollLeft = left;
+    }
+
+    function renderOverview() {
       const box = document.getElementById("bestHero");
       const badge = document.getElementById("pickBadge");
       const sumBox = document.getElementById("summaryBox");
@@ -362,28 +598,37 @@
 
       const pick = cachedBest.active_pick;
       const sum = cachedBest.summary || {};
+      btnOpenBestDetail.classList.toggle("hidden", !pick);
+
       sumBox.innerHTML = `
-        <div class="stat-box"><div class="lbl">Tổng lượt chọn</div><div class="val">${sum.total_picks ?? 0}</div></div>
-        <div class="stat-box"><div class="lbl">Chốt lời / Cắt lỗ</div><div class="val"><span class="pos">${sum.take_profits ?? 0}</span> / <span class="neg">${sum.stop_losses ?? 0}</span></div></div>
+        <div class="stat-box"><div class="lbl">Tổng bàn đã chốt</div><div class="val">${sum.total_picks ?? 0}</div></div>
+        <div class="stat-box"><div class="lbl">LÃI / LỖ</div><div class="val"><span class="pos">${sum.profit_picks ?? sum.take_profits ?? 0}</span> / <span class="neg">${sum.loss_picks ?? sum.stop_losses ?? 0}</span></div></div>
         <div class="stat-box"><div class="lbl">Tổng P&amp;L (unit)</div><div class="val ${(sum.total_pnl_units ?? 0) >= 0 ? "pos" : "neg"}">${(sum.total_pnl_units ?? 0) >= 0 ? "+" : ""}${sum.total_pnl_units ?? 0}u</div></div>
         <div class="stat-box"><div class="lbl">Quy đổi tiền</div><div class="val ${(sum.total_pnl_units ?? 0) >= 0 ? "pos" : "neg"}">${(sum.total_pnl_units ?? 0) >= 0 ? "+" : ""}${fmtMoney(sum.total_pnl_units ?? 0)}</div></div>
       `;
 
       const picks = cachedBest.recent_picks || [];
-      histBox.innerHTML = picks.length ? `
-        <table>
-          <thead><tr><th>#</th><th>Bàn</th><th>Ván</th><th>Kết quả</th><th>P&amp;L</th></tr></thead>
-          <tbody>
-            ${picks.map(x => `
-              <tr>
-                <td>#${x.pick_seq}</td>
-                <td><b>${x.table_name}</b></td>
-                <td>${x.entry_round}→${x.exit_round}</td>
-                <td>${phaseBadge(x.status)}</td>
-                <td class="${x.pnl_units >= 0 ? "pos" : "neg"}">${x.pnl_units >= 0 ? "+" : ""}${x.pnl_units}u (${x.pnl_pct}%)</td>
-              </tr>`).join("")}
-          </tbody>
-        </table>` : `<div class="empty-state">Chưa có bàn nào chốt xong.</div>`;
+      preserveScroll(histBox, () => {
+        histBox.innerHTML = picks.length ? `
+          <table>
+            <thead><tr><th>#</th><th>Bàn</th><th>Ván</th><th>Kết luận</th><th>Trạng thái</th><th>P&amp;L</th></tr></thead>
+            <tbody>
+              ${picks.map(x => {
+                const v = x.verdict || (x.pnl_units > 0 ? "LÃI" : x.pnl_units < 0 ? "LỖ" : "HÒA");
+                const vBadge = v === "LÃI" ? '<span class="badge b-green">LÃI</span>' : v === "LỖ" ? '<span class="badge b-red">LỖ</span>' : '<span class="badge b-muted">HÒA</span>';
+                return `
+                <tr class="clickable" onclick="openRoom('${x.table_name}')">
+                  <td>#${x.pick_seq}</td>
+                  <td><b>${x.table_name}</b></td>
+                  <td>${x.entry_round}→${x.exit_round}</td>
+                  <td>${vBadge}</td>
+                  <td>${phaseBadge(x.status)}</td>
+                  <td class="${x.pnl_units >= 0 ? "pos" : "neg"}">${x.pnl_units >= 0 ? "+" : ""}${x.pnl_units}u (${x.pnl_pct}%)</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>` : `<div class="empty-state">Chưa có bàn nào hết shoe.</div>`;
+      });
 
       if (!pick) {
         badge.className = "badge b-amber";
@@ -391,23 +636,35 @@
         const wait = cachedBest.waiting_top_candidates || [];
         box.innerHTML = `
           <div class="empty-state">
-            <div style="font-weight:700;margin-bottom:6px;">Chưa có bàn đạt chuẩn ở cửa sổ 45–55</div>
-            <div class="muted">Điều kiện: 31–45 win_rate ≥ 55%, max_lose_streak ≤ 3, Big Eye Boy ổn định (r1_chop_6 ≤ 4)</div>
+            <div style="font-weight:700;margin-bottom:6px;color:var(--text);">Chưa có bàn đạt chuẩn ở cửa sổ 45–55</div>
+            <div class="muted">Điều kiện: 31–45 WR ≥ 55%, gấp thếp 4 tay đạt chuẩn (thua max ≤ 3) — ưu tiên bàn vừa xong 31–45</div>
             ${wait.length ? `
               <table style="margin-top:12px;text-align:left;">
-                <thead><tr><th>Bàn đang xét</th><th>Ván</th><th>Win rate 31→nay</th><th>Thua max</th><th>Đảo cầu R1</th></tr></thead>
+                <thead><tr><th>Bàn đang xét</th><th>Ván</th><th>Win rate 31→nay</th><th>Thua max</th></tr></thead>
                 <tbody>
-                  ${wait.map(w => `<tr><td><b>${w.table_name}</b></td><td>${w.hand_count}/45</td><td>${w.win_rate_so_far}%</td><td>${w.max_lose_streak}</td><td>${w.r1_chop_6}</td></tr>`).join("")}
+                  ${wait.map(w => `
+                    <tr class="clickable" onclick="openRoom('${w.table_name}')">
+                      <td><b>Bàn ${w.table_name}</b></td>
+                      <td>${w.hand_count}/45</td>
+                      <td><b>${w.win_rate_so_far}%</b></td>
+                      <td>${w.max_lose_streak}</td>
+                    </tr>`).join("")}
                 </tbody>
               </table>` : ""}
           </div>`;
         return;
       }
 
-      badge.className = "badge b-green";
-      badge.textContent = `BÀN ${pick.table_name} • VÁN ${pick.current_round}`;
+      const betStatus = pick.bet_status || pick.status || "trading";
+      badge.className = betStatus === "stop_loss" ? "badge b-red" : "badge b-green";
+      badge.textContent = betStatus === "take_profit"
+        ? `BÀN ${pick.table_name} • CHỐT +30% (THEO TỚI HẾT BÀN)`
+        : betStatus === "stop_loss"
+          ? `BÀN ${pick.table_name} • DỪNG 4 TAY (THEO TỚI HẾT BÀN)`
+          : `BÀN ${pick.table_name} • VÁN ${pick.current_round}`;
 
       const nb = pick.next_bet;
+      const watchSide = nb ? nb.side : pick.watching_prediction;
       const ew = pick.eval_window || {};
       const roads = pick.derived_roads || {};
       const pctTarget = Math.max(0, Math.min(100, (pick.pnl_pct / (pick.take_profit_pct || 30)) * 100));
@@ -415,19 +672,17 @@
 
       box.innerHTML = `
         <div class="hero-bet">
-          <div class="side-pill ${nb ? nb.side : ""}">
-            ${nb ? nb.side : "—"}
-            <small>${nb ? (nb.side === "B" ? "BANKER" : "PLAYER") : "ĐÃ DỪNG"}</small>
+          <div class="side-pill ${nb ? nb.side : (watchSide || "none")}">
+            ${watchSide || "—"}
+            <small>${nb ? (nb.side === "B" ? "BANKER" : "PLAYER") : (betStatus === "take_profit" ? "ĐÃ CHỐT +30%" : "DỪNG CƯỢC")}</small>
           </div>
           <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <div>
-                <b style="font-size:16px;">Lệnh ván ${pick.current_round + 1}</b>
-                <span class="muted">• Vào từ ván ${pick.entry_round} • 31–45 WR: <b>${ew.win_rate}%</b> (mst ${ew.max_lose_streak}, R1 đảo ${ew.r1_chop_6})</span>
-              </div>
+            <div style="margin-bottom:8px;">
+              <b style="font-size:16px;">${nb ? `Lệnh ván ${pick.current_round + 1}` : `Đang theo dõi tới hết bàn (ván ${pick.current_round})`}</b>
+              <span class="muted">• Vào từ ván ${pick.entry_round} • 31–45 WR: <b>${ew.win_rate}%</b> (thua max ${ew.max_lose_streak})</span>
             </div>
             <div class="bet-meta">
-              <div class="stat-box"><div class="lbl">Tay gấp thếp</div><div class="val">${nb ? `Tay ${nb.step}/4` : "—"}</div></div>
+              <div class="stat-box"><div class="lbl">Tay gấp thếp</div><div class="val">${nb ? `Tay ${nb.step}/4` : (betStatus === "take_profit" ? "Đã chốt" : "Dừng")}</div></div>
               <div class="stat-box"><div class="lbl">Mức cược</div><div class="val">${nb ? `${nb.stake}u (${fmtMoney(nb.stake)})` : "0"}</div></div>
               <div class="stat-box"><div class="lbl">Lãi / Lỗ bàn</div><div class="val ${pick.pnl_units >= 0 ? "pos" : "neg"}">${pick.pnl_units >= 0 ? "+" : ""}${pick.pnl_units}u (${pick.pnl_pct}%)</div></div>
               <div class="stat-box"><div class="lbl">Mục tiêu +30%</div><div class="val">+4.5u (${fmtMoney(4.5)})</div></div>
@@ -439,20 +694,15 @@
           <div class="progress-bar" style="width:${pctTarget}%"></div>
         </div>
 
-        <div class="roads-box">
-          <div class="road-row"><div class="road-lbl">Bead Road</div><div class="dots">${renderDots(pick.raw_result || roads.bead_road || "")}</div></div>
-          <div class="road-row"><div class="road-lbl">1. Big Eye Boy</div><div class="dots">${renderDots(roads.big_eye_boy || "", "sm")}</div></div>
-          <div class="road-row"><div class="road-lbl">2. Small Road</div><div class="dots">${renderDots(roads.small_road || "", "solid-sm")}</div></div>
-          <div class="road-row"><div class="road-lbl">3. Cockroach</div><div class="dots">${renderDots(roads.cockroach_pig || "", "sm")}</div></div>
-        </div>
+        ${renderRoadsSection(pick.raw_result || "", roads)}
 
-        <div class="scroll-table">
+        <div id="heroTradesScroll" class="scroll-table" style="max-height:220px;">
           ${trades.length ? `
             <table>
               <thead><tr><th>Ván</th><th>Đánh</th><th>Tay</th><th>Cược</th><th>Ra</th><th>Kết quả</th><th>P&amp;L</th></tr></thead>
               <tbody>
-                ${trades.map(t => `
-                  <tr>
+                ${trades.map((t, i) => `
+                  <tr class="${i === 0 ? "row-latest" : ""}">
                     <td>#${t.round}</td>
                     <td><b style="color:${t.side === "B" ? "#f87171" : "#60a5fa"}">${t.side}</b></td>
                     <td>Tay ${t.step}</td>
@@ -462,7 +712,7 @@
                     <td class="${t.pnl_total >= 0 ? "pos" : "neg"}">${t.pnl_total >= 0 ? "+" : ""}${t.pnl_total}u</td>
                   </tr>`).join("")}
               </tbody>
-            </table>` : `<div class="muted">Đang chờ kết quả ván đầu tiên (${pick.entry_round})...</div>`}
+            </table>` : `<div class="empty-state">Đang chờ kết quả ván ${pick.entry_round}...</div>`}
         </div>`;
     }
 
@@ -486,56 +736,275 @@
         const ew = st.eval_window;
         const nb = st.next_bet;
         const isPicked = r.table_name === pickedName;
+        const tail14 = (r.result || "").slice(-14).split("").map(c => `<span class="d ${c}"></span>`).join("");
         return `
-          <div class="t-card ${isPicked ? "picked" : ""}">
+          <div class="t-card ${isPicked ? "picked" : ""}" onclick="openRoom('${r.table_name}')">
             <div class="t-head">
               <span class="t-name">Bàn ${r.table_name} ${isPicked ? "★" : ""}</span>
               ${phaseBadge(st.phase)}
             </div>
             <div class="muted">Ván ${r.hand_count} • 31–45 WR: <b>${ew.win_rate}%</b> • mst ${ew.max_lose_streak} • R1 đảo ${ew.r1_chop_6}</div>
-            <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+            <div class="mini-dots">${tail14 || '<span class="muted">chưa có bài</span>'}</div>
+            <div style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;font-size:12px;">
               <span>${nb ? `Kế: <b style="color:${nb.side === "B" ? "#f87171" : "#60a5fa"}">${nb.side}</b> tay ${nb.step} (${nb.stake}u)` : `Dự đoán: <b>${r.next_prediction || "—"}</b>`}</span>
-              <span class="${st.session.pnl_units >= 0 ? "pos" : "neg"}">${st.qualified ? `${st.session.pnl_units >= 0 ? "+" : ""}${st.session.pnl_units}u` : ""}</span>
+              <span class="${st.session.pnl_units >= 0 ? "pos" : "neg"}">${st.qualified ? `${st.session.pnl_units >= 0 ? "+" : ""}${st.session.pnl_units}u` : `${r.stats.win_rate}% tổng`}</span>
             </div>
           </div>`;
       }).join("") : `<div class="empty-state">Không có bàn nào ở bộ lọc này.</div>`;
     }
 
+    function renderEquitySvg(preds) {
+      if (!preds || !preds.length) {
+        return `<div class="muted">Chưa có dự đoán nào (cần đủ 31 ván).</div>`;
+      }
+      const pts = [0];
+      let cur = 0;
+      for (const p of preds) {
+        if (p.outcome === "win") cur += 1;
+        else if (p.outcome === "lose") cur -= 1;
+        pts.push(cur);
+      }
+      const w = 520, h = 110, pad = 12;
+      const minV = Math.min(0, ...pts);
+      const maxV = Math.max(0, ...pts);
+      const span = Math.max(1, maxV - minV);
+      const x = (i) => pad + (i / Math.max(1, pts.length - 1)) * (w - pad * 2);
+      const y = (v) => h - pad - ((v - minV) / span) * (h - pad * 2);
+      const poly = pts.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+      const zeroY = y(0).toFixed(1);
+      const color = cur >= 0 ? "#10b981" : "#ef4444";
+
+      return `
+        <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:110px;display:block;">
+          <line x1="${pad}" y1="${zeroY}" x2="${w - pad}" y2="${zeroY}" stroke="#2b3b55" stroke-dasharray="4 3" />
+          <polyline fill="none" stroke="${color}" stroke-width="2.4" points="${poly}" />
+          <circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(cur).toFixed(1)}" r="4" fill="${color}" />
+        </svg>`;
+    }
+
+    function renderRoomSwitcher() {
+      const sw = document.getElementById("roomSwitcher");
+      if (!cachedPredict || !cachedPredict.data) return;
+      const list = cachedPredict.data.slice().sort((a, b) => a.table_name.localeCompare(b.table_name, undefined, { numeric: true }));
+      sw.innerHTML = list.map(r => `
+        <button class="room-pill ${r.table_name === selectedRoomId ? "active" : ""} ${r.strategy.phase === "trading" ? "trading" : ""}"
+                onclick="openRoom('${r.table_name}')">
+          ${r.table_name} (${r.hand_count})
+        </button>`).join("");
+    }
+
+    function renderDetail() {
+      renderRoomSwitcher();
+      const box = document.getElementById("detailContent");
+      if (!cachedRoomDetail || !cachedRoomDetail.data) {
+        box.innerHTML = `<div class="card"><div class="empty-state">Đang tải chi tiết Bàn ${selectedRoomId}...</div></div>`;
+        return;
+      }
+
+      const d = cachedRoomDetail.data;
+      const st = d.strategy;
+      const ew = st.eval_window;
+      const sess = st.session;
+      const nb = st.next_bet;
+      const roads = d.derived_roads || {};
+      const preds = (d.predictions || []).slice().reverse();
+      const tradeByRound = new Map((sess.trades || []).map(t => [t.round, t]));
+      const pctTarget = Math.max(0, Math.min(100, (sess.pnl_pct / (sess.take_profit_pct || 30)) * 100));
+      const nextSide = nb ? nb.side : d.next_prediction;
+
+      const oldLedger = document.getElementById("detailLedgerScroll");
+      const oldHist = document.getElementById("roomShoeHistoryScroll");
+      const ledgerTop = oldLedger ? oldLedger.scrollTop : 0;
+      const histTop = oldHist ? oldHist.scrollTop : 0;
+
+      const histList = (cachedRoomHistory && cachedRoomHistory.data) || [];
+
+      box.innerHTML = `
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-title">
+            <span style="font-size:16px;color:var(--text);">
+              Bàn ${d.table_name} • Ván ${d.hand_count}
+              ${phaseBadge(st.phase)}
+            </span>
+            <span class="muted">Bắt đầu: ${d.started_at} • Cập nhật: ${d.updated_at}</span>
+          </div>
+
+          <div class="hero-bet">
+            <div class="side-pill ${nextSide || "none"}">
+              ${nextSide || "—"}
+              <small>${nextSide === "B" ? "BANKER" : nextSide === "P" ? "PLAYER" : "CHỜ 30"}</small>
+            </div>
+            <div>
+              <div style="margin-bottom:8px;">
+                <b style="font-size:16px;">Ván kế tiếp #${d.next_round}</b>
+                <span class="muted">
+                  • ${nb ? `ĐANG VÀO TIỀN (Tay ${nb.step}/4)` : d.next_prediction ? `Đang dự đoán quan sát (${st.phase})` : `Còn ${d.remaining_to_predict} ván để đủ 30`}
+                </span>
+              </div>
+              <div class="bet-meta">
+                <div class="stat-box">
+                  <div class="lbl">Cửa sổ 31–45</div>
+                  <div class="val">${ew.win_rate}% <span class="muted">(${ew.wins}W/${ew.losses}L)</span></div>
+                </div>
+                <div class="stat-box">
+                  <div class="lbl">Thua max / R1 đảo</div>
+                  <div class="val">${ew.max_lose_streak} tay <span class="muted">/ R1=${ew.r1_chop_6}</span></div>
+                </div>
+                <div class="stat-box">
+                  <div class="lbl">Tổng đúng/sai 31→nay</div>
+                  <div class="val">${d.stats.win_rate}% <span class="muted">(${d.stats.wins}W/${d.stats.losses}L)</span></div>
+                </div>
+                <div class="stat-box">
+                  <div class="lbl">Mức cược / P&amp;L bàn</div>
+                  <div class="val ${sess.pnl_units >= 0 ? "pos" : "neg"}">
+                    ${nb ? `${nb.stake}u (${fmtMoney(nb.stake)})` : "0"} • ${sess.pnl_units >= 0 ? "+" : ""}${sess.pnl_units}u
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          ${st.qualified ? `
+            <div class="progress-wrap" title="Tiến độ chốt lời +30%">
+              <div class="progress-bar" style="width:${pctTarget}%"></div>
+            </div>` : ""}
+
+          ${renderRoadsSection(d.result, roads)}
+
+          <div class="chart-box">
+            <div class="road-card-hd" style="margin-bottom:4px;">
+              <span>Đường cong Đúng/Sai tích lũy (Ván 31 → ${d.hand_count})</span>
+              <span class="muted">Đỉnh: +${Math.max(0, ...(d.predictions || []).reduce((acc, p) => { const prev = acc[acc.length - 1] || 0; acc.push(prev + (p.outcome === "win" ? 1 : p.outcome === "lose" ? -1 : 0)); return acc; }, []))}</span>
+            </div>
+            ${renderEquitySvg(d.predictions || [])}
+          </div>
+        </div>
+
+        <div class="detail-split">
+          <div class="card">
+            <div class="card-title">
+              <span>Lịch Sử Dự Đoán Đúng / Sai Từng Ván (31 → ${d.hand_count})</span>
+              <span class="muted">Mới nhất ở trên</span>
+            </div>
+            <div id="detailLedgerScroll" class="scroll-table" style="max-height:420px;">
+              ${preds.length ? `
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ván</th><th>Pha</th><th>Dự đoán</th><th>Thực tế</th><th>Kết quả</th><th>Tay</th><th>Cược</th><th>+/-</th><th>P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${preds.map((p, idx) => {
+                      const tr = tradeByRound.get(p.round);
+                      const isEval = p.round <= 45;
+                      return `
+                        <tr class="${idx === 0 ? "row-latest" : ""}">
+                          <td><b>#${p.round}</b></td>
+                          <td>${isEval ? '<span class="badge b-amber">31–45</span>' : tr ? '<span class="badge b-green">46+</span>' : '<span class="muted">—</span>'}</td>
+                          <td><b style="color:${p.predicted === "B" ? "#f87171" : "#60a5fa"}">${p.predicted}</b></td>
+                          <td><b style="color:${p.actual === "B" ? "#f87171" : p.actual === "P" ? "#60a5fa" : "#10b981"}">${p.actual}</b></td>
+                          <td>${p.outcome === "win" ? '<span class="pos"><b>ĐÚNG</b></span>' : p.outcome === "lose" ? '<span class="neg"><b>SAI</b></span>' : '<span class="muted">HÒA T</span>'}</td>
+                          <td>${tr ? `Tay ${tr.step}` : "—"}</td>
+                          <td>${tr ? `${tr.stake}u` : "—"}</td>
+                          <td class="${tr ? (tr.pnl_delta >= 0 ? "pos" : "neg") : "muted"}">${tr ? `${tr.pnl_delta >= 0 ? "+" : ""}${tr.pnl_delta}u` : "—"}</td>
+                          <td class="${tr ? (tr.pnl_total >= 0 ? "pos" : "neg") : "muted"}">${tr ? `${tr.pnl_total >= 0 ? "+" : ""}${tr.pnl_total}u` : "—"}</td>
+                        </tr>`;
+                    }).join("")}
+                  </tbody>
+                </table>` : `<div class="empty-state">Bàn mới thu thập ${d.hand_count}/30 ván, chưa có dữ liệu dự đoán từ ván 31.</div>`}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>Các Shoe Trước Của Bàn ${d.table_name} (/bcr/history/${d.table_name})</span>
+              <span class="muted">${histList.length} bàn đã xào xong</span>
+            </div>
+            <div id="roomShoeHistoryScroll" class="scroll-table" style="max-height:420px;">
+              ${histList.length ? `
+                <table>
+                  <thead><tr><th>#</th><th>Kết thúc</th><th>Số ván</th><th>31–45</th><th>Trạng thái</th><th>P&amp;L</th></tr></thead>
+                  <tbody>
+                    ${histList.map(h => `
+                      <tr>
+                        <td>#${h.shoe_seq}</td>
+                        <td class="muted">${(h.ended_at || "").slice(11)}</td>
+                        <td>${h.total_hands}</td>
+                        <td>${h.strategy ? `${h.strategy.eval_window.win_rate}%` : `${h.stats.win_rate}%`}</td>
+                        <td>${h.strategy ? phaseBadge(h.strategy.phase) : "—"}</td>
+                        <td class="${h.strategy && h.strategy.session.pnl_units >= 0 ? "pos" : "neg"}">
+                          ${h.strategy ? `${h.strategy.session.pnl_units >= 0 ? "+" : ""}${h.strategy.session.pnl_units}u` : "—"}
+                        </td>
+                      </tr>`).join("")}
+                  </tbody>
+                </table>` : `<div class="empty-state">Chưa có shoe cũ nào được lưu cho Bàn ${d.table_name}.</div>`}
+            </div>
+          </div>
+        </div>`;
+
+      const newLedger = document.getElementById("detailLedgerScroll");
+      const newHist = document.getElementById("roomShoeHistoryScroll");
+      if (newLedger) newLedger.scrollTop = ledgerTop;
+      if (newHist) newHist.scrollTop = histTop;
+    }
+
     function render() {
-      renderBest();
-      renderTables();
+      if (selectedRoomId) {
+        renderDetail();
+      } else {
+        renderOverview();
+        renderTables();
+      }
     }
 
     async function pollAll() {
       if (paused) return;
       const base = apiInput.value.trim().replace(/\/+$/, "");
-      const dot = document.getElementById("liveDot");
+      const pill = document.getElementById("livePill");
       const sync = document.getElementById("lastSync");
+
       try {
-        const [rBest, rPred] = await Promise.all([
+        const reqs = [
           fetch(`${base}/bcr/best`).then(r => r.json()),
           fetch(`${base}/bcr/predict`).then(r => r.json())
-        ]);
+        ];
+        if (selectedRoomId) {
+          reqs.push(fetch(`${base}/bcr/predict/${encodeURIComponent(selectedRoomId)}`).then(r => r.json()));
+          reqs.push(fetch(`${base}/bcr/history/${encodeURIComponent(selectedRoomId)}?limit=20`).then(r => r.json()));
+        }
+
+        const [rBest, rPred, rRoom, rRoomHist] = await Promise.all(reqs);
         cachedBest = rBest;
         cachedPredict = rPred;
-        dot.classList.remove("err");
-        sync.textContent = `cập nhật ${new Date().toLocaleTimeString("vi-VN")}`;
+        if (selectedRoomId) {
+          cachedRoomDetail = rRoom;
+          cachedRoomHistory = rRoomHist;
+        }
+
+        pill.classList.remove("err");
+        sync.textContent = `LIVE • ${new Date().toLocaleTimeString("vi-VN")}`;
 
         const p = rBest.active_pick;
         const sig = p ? `${p.table_name}:${p.current_round}:${p.next_bet?.side}:${p.next_bet?.step}:${p.pnl_units}` : `none:${rBest.summary?.total_picks}`;
-        if (lastStateSig && sig !== lastStateSig) {
-          beep(p ? 880 : 520, 140);
-        }
+        if (lastStateSig && sig !== lastStateSig) beep(p ? 880 : 520, 140);
         lastStateSig = sig;
+
+        if (selectedRoomId && rRoom && rRoom.data) {
+          const rSig = `${rRoom.data.table_name}:${rRoom.data.hand_count}`;
+          if (lastRoomSig && rSig !== lastRoomSig) beep(740, 90);
+          lastRoomSig = rSig;
+        }
+
         render();
       } catch (e) {
-        dot.classList.add("err");
+        pill.classList.add("err");
         sync.textContent = `lỗi kết nối (${e.message})`;
       }
     }
 
     pollAll();
-    setInterval(pollAll, 4000);
+    setInterval(pollAll, 3000);
   </script>
 </body>
 </html>
