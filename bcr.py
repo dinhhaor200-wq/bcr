@@ -1,6 +1,6 @@
 from collections import deque
 from datetime import datetime, timezone
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 import json
 import os
 import re
@@ -13,6 +13,14 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 app = Flask(__name__)
+
+
+@app.after_request
+def add_cors_headers(resp):
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    return resp
 
 # ====================== CẤU HÌNH ======================
 BASE = os.environ.get("AUTOB_BASE_URL", "https://autobcr.com").rstrip("/")
@@ -857,6 +865,13 @@ def health_check():
     })
 
 
+@app.route("/ui", methods=["GET"])
+@app.route("/dashboard", methods=["GET"])
+def serve_dashboard():
+    """Giao diện web theo dõi bàn tốt nhất và vào cược"""
+    return send_from_directory(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+
+
 @app.route("/bcr/all", methods=["GET"])
 def api_all():
     """Lấy tất cả dữ liệu gốc các bàn"""
@@ -978,6 +993,10 @@ def api_best_pick():
         current = dict(active_pick) if active_pick else None
         if current:
             current["trades"] = list(current["trades"])
+            pick_state = active_shoes.get(current["table_name"])
+            if pick_state:
+                current["raw_result"] = pick_state["raw_result"]
+                current["derived_roads"] = build_derived_roads(pick_state["raw_result"])
         hist = list(pick_history)
 
         waiting_top = []

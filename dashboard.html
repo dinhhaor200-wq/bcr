@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BCR Auto Monitor &amp; Bet Tracker</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --panel-2: #1a2333;
+      --border: #253248;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --red: #ef4444;
+      --red-dim: rgba(239, 68, 68, 0.16);
+      --blue: #3b82f6;
+      --blue-dim: rgba(59, 130, 246, 0.16);
+      --green: #22c55e;
+      --green-dim: rgba(34, 197, 94, 0.15);
+      --amber: #f59e0b;
+      --amber-dim: rgba(245, 158, 11, 0.15);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1360px; margin: 0 auto; padding: 18px; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .dot-live {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 10px var(--green);
+      animation: pulse 1.6s infinite;
+    }
+    .dot-live.err { background: var(--red); box-shadow: 0 0 10px var(--red); animation: none; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input, select, button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    input[type="number"] { width: 105px; }
+    input.url-input { width: 280px; }
+    button { cursor: pointer; font-weight: 600; transition: 0.15s; }
+    button:hover { border-color: #4b658f; background: #212d42; }
+    button.active { border-color: var(--green); color: var(--green); background: var(--green-dim); }
+    .muted { color: var(--muted); font-size: 12px; }
+
+    .grid-top {
+      display: grid;
+      grid-template-columns: 1.5fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 980px) { .grid-top { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .card-title {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 12px; font-weight: 700; font-size: 14px; color: #cbd5e1;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase;
+    }
+    .b-green { background: var(--green-dim); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .b-red { background: var(--red-dim); color: var(--red); border: 1px solid rgba(239,68,68,0.35); }
+    .b-blue { background: var(--blue-dim); color: var(--blue); border: 1px solid rgba(59,130,246,0.35); }
+    .b-amber { background: var(--amber-dim); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .b-muted { background: #1e293b; color: var(--muted); border: 1px solid var(--border); }
+
+    .hero-bet {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 16px;
+      align-items: center;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .side-pill {
+      width: 110px; height: 110px; border-radius: 16px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 34px; letter-spacing: 1px;
+    }
+    .side-pill.B { background: var(--red-dim); color: #ff6b6b; border: 2px solid var(--red); }
+    .side-pill.P { background: var(--blue-dim); color: #60a5fa; border: 2px solid var(--blue); }
+    .side-pill small { font-size: 11px; font-weight: 600; opacity: 0.9; margin-top: 2px; }
+
+    .bet-meta { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    @media (max-width: 640px) { .bet-meta { grid-template-columns: repeat(2, 1fr); } }
+    .stat-box {
+      background: rgba(11, 15, 23, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+    .stat-box .lbl { font-size: 11px; color: var(--muted); }
+    .stat-box .val { font-size: 17px; font-weight: 700; margin-top: 2px; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+
+    .progress-wrap {
+      margin: 10px 0 14px;
+      background: #0b0f17; border: 1px solid var(--border);
+      border-radius: 999px; height: 12px; overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%; background: linear-gradient(90deg, #3b82f6, #22c55e);
+      transition: width 0.3s ease;
+    }
+
+    .roads-box {
+      display: flex; flex-direction: column; gap: 8px;
+      background: #0e1420; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      margin-bottom: 14px;
+    }
+    .road-row { display: flex; align-items: center; gap: 10px; }
+    .road-lbl { width: 115px; flex-shrink: 0; font-size: 12px; color: var(--muted); font-weight: 600; }
+    .dots { display: flex; flex-wrap: wrap; gap: 4px; }
+    .dot {
+      width: 16px; height: 16px; border-radius: 50%;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 9px; font-weight: 800; color: #fff;
+    }
+    .dot.B { background: #dc2626; }
+    .dot.P { background: #2563eb; }
+    .dot.T { background: #16a34a; }
+    .dot.sm { width: 12px; height: 12px; font-size: 0; }
+    .dot.sm.B { background: transparent; border: 2.5px solid #ef4444; }
+    .dot.sm.P { background: transparent; border: 2.5px solid #3b82f6; }
+    .dot.solid-sm { width: 12px; height: 12px; font-size: 0; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .scroll-table { max-height: 280px; overflow-y: auto; }
+
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
+    .tables-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .t-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .t-card:hover { border-color: #4b658f; }
+    .t-card.picked { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
+    .t-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .t-name { font-weight: 800; font-size: 15px; }
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+    .empty-state {
+      padding: 26px; text-align: center; color: var(--muted);
+      background: var(--panel-2); border: 1px dashed var(--border); border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <span id="liveDot" class="dot-live"></span>
+        <span>BCR Auto Monitor</span>
+        <span id="lastSync" class="muted">đang kết nối...</span>
+      </div>
+      <div class="controls">
+        <label class="muted">API:
+          <input id="apiBase" class="url-input" type="text" placeholder="https://..." />
+        </label>
+        <label class="muted">1 unit =
+          <input id="unitValue" type="number" min="1" step="any" value="10000" />
+        </label>
+        <button id="btnSound">Âm báo: TẮT</button>
+        <button id="btnPause">Tạm dừng</button>
+        <button id="btnRefresh">Làm mới</button>
+      </div>
+    </div>
+
+    <div class="grid-top">
+      <div class="card">
+        <div class="card-title">
+          <span>Bàn Tốt Nhất Đang Theo (/bcr/best)</span>
+          <span id="pickBadge" class="badge b-muted">ĐANG CHỜ</span>
+        </div>
+        <div id="bestHero"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Tổng Kết Lọc 1 Bàn</span>
+          <span class="muted">Mục tiêu +30% / 4 tay (1-2-4-8)</span>
+        </div>
+        <div id="summaryBox" class="kpi-grid"></div>
+        <div class="card-title" style="margin-top:8px;">
+          <span>Lịch Sử Chốt Bàn (/bcr/best/history)</span>
+        </div>
+        <div id="pickHistoryBox" class="scroll-table"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <div class="card-title">
+        <span>30 Bàn Trực Tiếp &amp; Trạng Thái Lọc 31–45</span>
+        <div class="filter-bar">
+          <button class="filter-btn active" data-filter="all">Tất cả</button>
+          <button class="filter-btn" data-filter="trading">Đang đánh</button>
+          <button class="filter-btn" data-filter="evaluating">Đang xét 31–45</button>
+          <button class="filter-btn" data-filter="collecting">Thu thập 1–30</button>
+          <button class="filter-btn" data-filter="take_profit">Chốt lời</button>
+          <button class="filter-btn" data-filter="skipped">Bỏ qua</button>
+        </div>
+      </div>
+      <div id="tablesGrid" class="tables-grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_RAILWAY = "https://web-production-769345d0.up.railway.app";
+    const apiInput = document.getElementById("apiBase");
+    const unitInput = document.getElementById("unitValue");
+    const btnSound = document.getElementById("btnSound");
+    const btnPause = document.getElementById("btnPause");
+    const btnRefresh = document.getElementById("btnRefresh");
+
+    const initBase = localStorage.getItem("bcr_api_base") ||
+      (location.protocol.startsWith("http") ? location.origin : DEFAULT_RAILWAY);
+    apiInput.value = initBase;
+    unitInput.value = localStorage.getItem("bcr_unit_val") || "10000";
+
+    let paused = false;
+    let soundOn = localStorage.getItem("bcr_sound") === "1";
+    let activeFilter = "all";
+    let lastStateSig = "";
+    let cachedBest = null;
+    let cachedPredict = null;
+
+    function updateSoundBtn() {
+      btnSound.textContent = soundOn ? "Âm báo: BẬT" : "Âm báo: TẮT";
+      btnSound.classList.toggle("active", soundOn);
+    }
+    updateSoundBtn();
+
+    btnSound.onclick = () => {
+      soundOn = !soundOn;
+      localStorage.setItem("bcr_sound", soundOn ? "1" : "0");
+      updateSoundBtn();
+      if (soundOn) beep(660, 120);
+    };
+    btnPause.onclick = () => {
+      paused = !paused;
+      btnPause.textContent = paused ? "Tiếp tục" : "Tạm dừng";
+      btnPause.classList.toggle("active", paused);
+    };
+    btnRefresh.onclick = () => pollAll();
+    apiInput.onchange = () => {
+      localStorage.setItem("bcr_api_base", apiInput.value.trim().replace(/\/+$/, ""));
+      pollAll();
+    };
+    unitInput.onchange = () => {
+      localStorage.setItem("bcr_unit_val", unitInput.value);
+      render();
+    };
+
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeFilter = btn.dataset.filter;
+        renderTables();
+      };
+    });
+
+    function beep(freq = 880, ms = 160) {
+      if (!soundOn) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = freq;
+        gain.gain.value = 0.08;
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start();
+        setTimeout(() => { osc.stop(); ctx.close(); }, ms);
+      } catch (_) {}
+    }
+
+    function fmtMoney(units) {
+      const unitVal = parseFloat(unitInput.value) || 1;
+      const val = units * unitVal;
+      return val.toLocaleString("vi-VN", { maximumFractionDigits: 0 });
+    }
+
+    function renderDots(str, cls = "") {
+      if (!str) return `<span class="muted">—</span>`;
+      const tail = str.slice(-36);
+      return tail.split("").map(ch => `<span class="dot ${cls} ${ch}">${cls ? "" : ch}</span>`).join("");
+    }
+
+    function phaseBadge(phase) {
+      const map = {
+        trading: ["b-green", "ĐANG ĐÁNH"],
+        take_profit: ["b-green", "CHỐT LỜI +30%"],
+        stop_loss: ["b-red", "CẮT LỖ 4 TAY"],
+        evaluating: ["b-amber", "XÉT 31–45"],
+        collecting: ["b-blue", "THU THẬP 1–30"],
+        shuffling: ["b-muted", "ĐANG XÀO"],
+        skipped: ["b-muted", "BỎ QUA"],
+        shoe_ended: ["b-muted", "HẾT BÀN"]
+      };
+      const [c, lbl] = map[phase] || ["b-muted", phase];
+      return `<span class="badge ${c}">${lbl}</span>`;
+    }
+
+    function renderBest() {
+      const box = document.getElementById("bestHero");
+      const badge = document.getElementById("pickBadge");
+      const sumBox = document.getElementById("summaryBox");
+      const histBox = document.getElementById("pickHistoryBox");
+
+      if (!cachedBest) {
+        box.innerHTML = `<div class="empty-state">Đang tải dữ liệu...</div>`;
+        return;
+      }
+
+      const pick = cachedBest.active_pick;
+      const sum = cachedBest.summary || {};
+      sumBox.innerHTML = `
+        <div class="stat-box"><div class="lbl">Tổng lượt chọn</div><div class="val">${sum.total_picks ?? 0}</div></div>
+        <div class="stat-box"><div class="lbl">Chốt lời / Cắt lỗ</div><div class="val"><span class="pos">${sum.take_profits ?? 0}</span> / <span class="neg">${sum.stop_losses ?? 0}</span></div></div>
+        <div class="stat-box"><div class="lbl">Tổng P&amp;L (unit)</div><div class="val ${(sum.total_pnl_units ?? 0) >= 0 ? "pos" : "neg"}">${(sum.total_pnl_units ?? 0) >= 0 ? "+" : ""}${sum.total_pnl_units ?? 0}u</div></div>
+        <div class="stat-box"><div class="lbl">Quy đổi tiền</div><div class="val ${(sum.total_pnl_units ?? 0) >= 0 ? "pos" : "neg"}">${(sum.total_pnl_units ?? 0) >= 0 ? "+" : ""}${fmtMoney(sum.total_pnl_units ?? 0)}</div></div>
+      `;
+
+      const picks = cachedBest.recent_picks || [];
+      histBox.innerHTML = picks.length ? `
+        <table>
+          <thead><tr><th>#</th><th>Bàn</th><th>Ván</th><th>Kết quả</th><th>P&amp;L</th></tr></thead>
+          <tbody>
+            ${picks.map(x => `
+              <tr>
+                <td>#${x.pick_seq}</td>
+                <td><b>${x.table_name}</b></td>
+                <td>${x.entry_round}→${x.exit_round}</td>
+                <td>${phaseBadge(x.status)}</td>
+                <td class="${x.pnl_units >= 0 ? "pos" : "neg"}">${x.pnl_units >= 0 ? "+" : ""}${x.pnl_units}u (${x.pnl_pct}%)</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>` : `<div class="empty-state">Chưa có bàn nào chốt xong.</div>`;
+
+      if (!pick) {
+        badge.className = "badge b-amber";
+        badge.textContent = "ĐANG QUÉT BÀN 31–45";
+        const wait = cachedBest.waiting_top_candidates || [];
+        box.innerHTML = `
+          <div class="empty-state">
+            <div style="font-weight:700;margin-bottom:6px;">Chưa có bàn đạt chuẩn ở cửa sổ 45–55</div>
+            <div class="muted">Điều kiện: 31–45 win_rate ≥ 55%, max_lose_streak ≤ 3, Big Eye Boy ổn định (r1_chop_6 ≤ 4)</div>
+            ${wait.length ? `
+              <table style="margin-top:12px;text-align:left;">
+                <thead><tr><th>Bàn đang xét</th><th>Ván</th><th>Win rate 31→nay</th><th>Thua max</th><th>Đảo cầu R1</th></tr></thead>
+                <tbody>
+                  ${wait.map(w => `<tr><td><b>${w.table_name}</b></td><td>${w.hand_count}/45</td><td>${w.win_rate_so_far}%</td><td>${w.max_lose_streak}</td><td>${w.r1_chop_6}</td></tr>`).join("")}
+                </tbody>
+              </table>` : ""}
+          </div>`;
+        return;
+      }
+
+      badge.className = "badge b-green";
+      badge.textContent = `BÀN ${pick.table_name} • VÁN ${pick.current_round}`;
+
+      const nb = pick.next_bet;
+      const ew = pick.eval_window || {};
+      const roads = pick.derived_roads || {};
+      const pctTarget = Math.max(0, Math.min(100, (pick.pnl_pct / (pick.take_profit_pct || 30)) * 100));
+      const trades = (pick.trades || []).slice().reverse();
+
+      box.innerHTML = `
+        <div class="hero-bet">
+          <div class="side-pill ${nb ? nb.side : ""}">
+            ${nb ? nb.side : "—"}
+            <small>${nb ? (nb.side === "B" ? "BANKER" : "PLAYER") : "ĐÃ DỪNG"}</small>
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <div>
+                <b style="font-size:16px;">Lệnh ván ${pick.current_round + 1}</b>
+                <span class="muted">• Vào từ ván ${pick.entry_round} • 31–45 WR: <b>${ew.win_rate}%</b> (mst ${ew.max_lose_streak}, R1 đảo ${ew.r1_chop_6})</span>
+              </div>
+            </div>
+            <div class="bet-meta">
+              <div class="stat-box"><div class="lbl">Tay gấp thếp</div><div class="val">${nb ? `Tay ${nb.step}/4` : "—"}</div></div>
+              <div class="stat-box"><div class="lbl">Mức cược</div><div class="val">${nb ? `${nb.stake}u (${fmtMoney(nb.stake)})` : "0"}</div></div>
+              <div class="stat-box"><div class="lbl">Lãi / Lỗ bàn</div><div class="val ${pick.pnl_units >= 0 ? "pos" : "neg"}">${pick.pnl_units >= 0 ? "+" : ""}${pick.pnl_units}u (${pick.pnl_pct}%)</div></div>
+              <div class="stat-box"><div class="lbl">Mục tiêu +30%</div><div class="val">+4.5u (${fmtMoney(4.5)})</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="progress-wrap" title="Tiến độ chốt lời +30%">
+          <div class="progress-bar" style="width:${pctTarget}%"></div>
+        </div>
+
+        <div class="roads-box">
+          <div class="road-row"><div class="road-lbl">Bead Road</div><div class="dots">${renderDots(pick.raw_result || roads.bead_road || "")}</div></div>
+          <div class="road-row"><div class="road-lbl">1. Big Eye Boy</div><div class="dots">${renderDots(roads.big_eye_boy || "", "sm")}</div></div>
+          <div class="road-row"><div class="road-lbl">2. Small Road</div><div class="dots">${renderDots(roads.small_road || "", "solid-sm")}</div></div>
+          <div class="road-row"><div class="road-lbl">3. Cockroach</div><div class="dots">${renderDots(roads.cockroach_pig || "", "sm")}</div></div>
+        </div>
+
+        <div class="scroll-table">
+          ${trades.length ? `
+            <table>
+              <thead><tr><th>Ván</th><th>Đánh</th><th>Tay</th><th>Cược</th><th>Ra</th><th>Kết quả</th><th>P&amp;L</th></tr></thead>
+              <tbody>
+                ${trades.map(t => `
+                  <tr>
+                    <td>#${t.round}</td>
+                    <td><b style="color:${t.side === "B" ? "#f87171" : "#60a5fa"}">${t.side}</b></td>
+                    <td>Tay ${t.step}</td>
+                    <td>${t.stake}u (${fmtMoney(t.stake)})</td>
+                    <td><b>${t.actual}</b></td>
+                    <td>${t.outcome === "win" ? '<span class="pos">THẮNG</span>' : t.outcome === "lose" ? '<span class="neg">THUA</span>' : '<span class="muted">HÒA T</span>'}</td>
+                    <td class="${t.pnl_total >= 0 ? "pos" : "neg"}">${t.pnl_total >= 0 ? "+" : ""}${t.pnl_total}u</td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>` : `<div class="muted">Đang chờ kết quả ván đầu tiên (${pick.entry_round})...</div>`}
+        </div>`;
+    }
+
+    function renderTables() {
+      const grid = document.getElementById("tablesGrid");
+      if (!cachedPredict || !cachedPredict.data) return;
+      const pickedName = cachedBest && cachedBest.active_pick ? cachedBest.active_pick.table_name : null;
+
+      let rows = cachedPredict.data.slice();
+      if (activeFilter !== "all") {
+        rows = rows.filter(r => r.strategy.phase === activeFilter);
+      }
+      rows.sort((a, b) => {
+        const score = p => ({ trading: 0, take_profit: 1, evaluating: 2, collecting: 3, shuffling: 4, skipped: 5, stop_loss: 6 }[p] ?? 9);
+        const d = score(a.strategy.phase) - score(b.strategy.phase);
+        return d !== 0 ? d : b.strategy.eval_window.win_rate - a.strategy.eval_window.win_rate;
+      });
+
+      grid.innerHTML = rows.length ? rows.map(r => {
+        const st = r.strategy;
+        const ew = st.eval_window;
+        const nb = st.next_bet;
+        const isPicked = r.table_name === pickedName;
+        return `
+          <div class="t-card ${isPicked ? "picked" : ""}">
+            <div class="t-head">
+              <span class="t-name">Bàn ${r.table_name} ${isPicked ? "★" : ""}</span>
+              ${phaseBadge(st.phase)}
+            </div>
+            <div class="muted">Ván ${r.hand_count} • 31–45 WR: <b>${ew.win_rate}%</b> • mst ${ew.max_lose_streak} • R1 đảo ${ew.r1_chop_6}</div>
+            <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+              <span>${nb ? `Kế: <b style="color:${nb.side === "B" ? "#f87171" : "#60a5fa"}">${nb.side}</b> tay ${nb.step} (${nb.stake}u)` : `Dự đoán: <b>${r.next_prediction || "—"}</b>`}</span>
+              <span class="${st.session.pnl_units >= 0 ? "pos" : "neg"}">${st.qualified ? `${st.session.pnl_units >= 0 ? "+" : ""}${st.session.pnl_units}u` : ""}</span>
+            </div>
+          </div>`;
+      }).join("") : `<div class="empty-state">Không có bàn nào ở bộ lọc này.</div>`;
+    }
+
+    function render() {
+      renderBest();
+      renderTables();
+    }
+
+    async function pollAll() {
+      if (paused) return;
+      const base = apiInput.value.trim().replace(/\/+$/, "");
+      const dot = document.getElementById("liveDot");
+      const sync = document.getElementById("lastSync");
+      try {
+        const [rBest, rPred] = await Promise.all([
+          fetch(`${base}/bcr/best`).then(r => r.json()),
+          fetch(`${base}/bcr/predict`).then(r => r.json())
+        ]);
+        cachedBest = rBest;
+        cachedPredict = rPred;
+        dot.classList.remove("err");
+        sync.textContent = `cập nhật ${new Date().toLocaleTimeString("vi-VN")}`;
+
+        const p = rBest.active_pick;
+        const sig = p ? `${p.table_name}:${p.current_round}:${p.next_bet?.side}:${p.next_bet?.step}:${p.pnl_units}` : `none:${rBest.summary?.total_picks}`;
+        if (lastStateSig && sig !== lastStateSig) {
+          beep(p ? 880 : 520, 140);
+        }
+        lastStateSig = sig;
+        render();
+      } catch (e) {
+        dot.classList.add("err");
+        sync.textContent = `lỗi kết nối (${e.message})`;
+      }
+    }
+
+    pollAll();
+    setInterval(pollAll, 4000);
+  </script>
+</body>
+</html>
