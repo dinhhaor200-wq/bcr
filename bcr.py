@@ -199,88 +199,115 @@ def build_derived_roads(raw_result: str) -> dict:
 
 def predict_details(history: str) -> dict:
     """
-    Mô hình Bayesian Shrinkage v4 (đã loại bỏ meta quá nhạy nhiễu):
-    1) Banker edge + toàn bàn (Beta(10.5, 10.0))
-    2) Động lượng đa khung 12 & 24 ván B/P gần nhất
-    3) Xu hướng giữ/đổi cột 24 ván + kéo rồng khi cột >= 3
-    4) Chu kỳ 3 ván (Period-3) có làm mượt
-    5) High-support 2-gram / 1-gram (chỉ dùng khi mẫu lặp >= 3 lần, tránh nhiễu 4/5-gram)
+    Mô hình Multi-Road Pro (kết hợp Đại Lộ + 3 bảng cầu phụ nhân quả, không dùng ask_B/ask_P):
+    1) Đối sánh trạng thái (R1, R2, R3, độ dài cột Đại Lộ) trong chính bàn này -> SAME vs FLIP (35%)
+    2) Big Road Column-Survival Hazard P(kéo cột | độ dài hiện tại) (25%)
+    3) Variable-Order Markov 3 -> 1 giữ nguyên T có làm mượt Beta(2, 2) (25%)
+    4) Banker prior + thiên hướng 12 ván giới hạn biên +/-0.06 tránh kẹt full B / full P (15%)
     """
     seq = normalize_result(history)
     bp = [c for c in seq if c in ('B', 'P')]
-    if len(bp) < 6:
-        side = bp[-1] if bp else 'B'
+    if len(bp) < 12:
+        side = 'B' if (not bp or bp[-1] == 'P') else 'P'
         return {
             "side": side,
             "prob_B": 0.5,
             "prob_P": 0.5,
             "confidence": 0.0,
-            "components": {"shoe_B": 0.5, "mom12_B": 0.5, "mom24_B": 0.5, "trans_B": 0.5, "p3_B": 0.5, "markov_B": 0.5},
+            "components": {"roads_B": 0.5, "col_hazard_B": 0.5, "vom_B": 0.5, "bias_B": 0.5068},
         }
 
-    cols = []
-    for ch in bp:
-        if not cols or cols[-1][0] != ch:
-            cols.append([ch])
-        else:
-            cols[-1].append(ch)
-    cur_side = cols[-1][0]
-    cur_len = len(cols[-1])
+    sim_cols = []
+    sr1, sr2, sr3 = [], [], []
+    sigs = []
+    bp_hist = []
+    for ch in seq:
+        if ch in ('B', 'P'):
+            if not sim_cols or sim_cols[-1][0] != ch:
+                sim_cols.append([ch])
+            else:
+                sim_cols[-1].append(ch)
+            for k, arr in ((1, sr1), (2, sr2), (3, sr3)):
+                mk = _derive_road_step(sim_cols, k)
+                if mk is not None:
+                    arr.append(mk)
+            bp_hist.append(ch)
+            sigs.append((
+                sr1[-1] if sr1 else '',
+                sr2[-1] if sr2 else '',
+                sr3[-1] if sr3 else '',
+                min(len(sim_cols[-1]), 4),
+                sr1[-2:] if len(sr1) >= 2 else [],
+            ))
 
-    # 1) Banker structural edge + shoe Beta(10.5, 10.0)
-    b_all = bp.count('B')
-    p_all = bp.count('P')
-    p_shoe_b = (b_all + 10.5) / (b_all + p_all + 20.5)
+    cur_sig = sigs[-1]
+    cur_side = bp_hist[-1]
+    cur_len = len(sim_cols[-1])
 
-    # 2) Multi-scale B/P momentum (12 & 24 hands)
-    w12 = bp[-12:]
-    p_12_b = (w12.count('B') + 4.2) / (len(w12) + 8.2)
-    w24 = bp[-24:]
-    p_24_b = (w24.count('B') + 6.2) / (len(w24) + 12.2)
+    # 1) Multi-Road Pattern Matching (Big Road + 3 derived roads, causal)
+    same_w = flip_w = 2.0
+    nb = len(bp_hist)
+    for i in range(8, nb - 1):
+        s = sigs[i]
+        nxt_same = (bp_hist[i + 1] == bp_hist[i])
+        w = 0.25 + 0.75 * (i / nb)
+        if s[:4] == cur_sig[:4]:
+            if nxt_same:
+                same_w += w * 2.5
+            else:
+                flip_w += w * 2.5
+        elif s[0] == cur_sig[0] and s[3] == cur_sig[3]:
+            if nxt_same:
+                same_w += w * 1.2
+            else:
+                flip_w += w * 1.2
+        if len(cur_sig[4]) == 2 and s[4] == cur_sig[4]:
+            if nxt_same:
+                same_w += w * 1.2
+            else:
+                flip_w += w * 1.2
+    p_same_roads = same_w / (same_w + flip_w)
+    p_b_roads = p_same_roads if cur_side == 'B' else (1.0 - p_same_roads)
 
-    # 3) Smoothed 24-hand transition + dragon persistence when cur_len >= 3
-    same24 = sum(1 for i in range(1, len(w24)) if w24[i] == w24[i - 1])
-    diff24 = (len(w24) - 1) - same24
-    p_same24 = (same24 + 8.0) / (same24 + diff24 + 16.0)
-    if cur_len >= 3:
-        p_same24 = min(0.65, p_same24 + 0.04)
-    p_trans_b = p_same24 if cur_side == 'B' else (1.0 - p_same24)
+    # 2) Column-Survival Hazard
+    ext = brk = 2.5
+    m_cols = max(1, len(sim_cols) - 1)
+    for i, col in enumerate(sim_cols[:-1]):
+        w = 0.3 + 0.7 * (i / m_cols)
+        if len(col) > cur_len:
+            ext += w
+        elif len(col) == cur_len:
+            brk += w
+    p_same_col = ext / (ext + brk)
+    p_b_col = p_same_col if cur_side == 'B' else (1.0 - p_same_col)
 
-    # 4) Period-3 recurrence with Beta(6, 6) shrinkage
-    p3_same = sum(1 for i in range(3, len(w24)) if w24[i] == w24[i - 3])
-    p3_diff = max(0, len(w24) - 3) - p3_same
-    p_p3_match = (p3_same + 6.0) / (p3_same + p3_diff + 12.0)
-    p_p3_b = p_p3_match if bp[-3] == 'B' else (1.0 - p_p3_match)
-
-    # 5) High-support 2-gram / 1-gram (giữ T trong mẫu đối sánh)
-    cb = cp = 0.0
+    # 3) Smoothed Variable-Order Markov (3 -> 1, giữ T)
+    cb = cp = 2.0
     n_seq = len(seq)
-    for k, bw in ((2, 1.5), (1, 1.0)):
+    for k, bw in ((3, 2.0), (2, 1.5), (1, 1.0)):
         if n_seq <= k:
             continue
         pat = seq[-k:]
         mb = mp = 0.0
         for i in range(n_seq - k):
             if seq[i:i + k] == pat:
-                w = 0.4 + 0.6 * (i / n_seq)
+                w = 0.3 + 0.7 * (i / n_seq)
                 if seq[i + k] == 'B':
                     mb += w
                 elif seq[i + k] == 'P':
                     mp += w
-        if mb + mp >= 3.0:
-            pb_k = (mb + 3.0) / (mb + mp + 6.0)
+        if mb + mp >= 2.0:
+            pb_k = (mb + 2.0) / (mb + mp + 4.0)
             cb += bw * pb_k
             cp += bw * (1.0 - pb_k)
-    p_mk_b = (cb / (cb + cp)) if (cb + cp) > 0 else p_shoe_b
+    p_b_vom = cb / (cb + cp)
 
-    p_b = (
-        0.25 * p_12_b
-        + 0.20 * p_24_b
-        + 0.20 * p_shoe_b
-        + 0.15 * p_trans_b
-        + 0.10 * p_p3_b
-        + 0.10 * p_mk_b
-    )
+    # 4) Capped Banker + 12-hand bias
+    w12 = bp_hist[-12:]
+    bias_12 = (w12.count('B') - w12.count('P')) / len(w12)
+    p_b_bias = 0.5068 + max(-0.06, min(0.06, bias_12 * 0.12))
+
+    p_b = 0.35 * p_b_roads + 0.25 * p_b_col + 0.25 * p_b_vom + 0.15 * p_b_bias
     side = 'B' if p_b >= 0.5 else 'P'
     return {
         "side": side,
@@ -288,12 +315,10 @@ def predict_details(history: str) -> dict:
         "prob_P": round(1.0 - p_b, 4),
         "confidence": round(abs(p_b - 0.5) * 200.0, 2),
         "components": {
-            "shoe_B": round(p_shoe_b, 4),
-            "mom12_B": round(p_12_b, 4),
-            "mom24_B": round(p_24_b, 4),
-            "trans_B": round(p_trans_b, 4),
-            "p3_B": round(p_p3_b, 4),
-            "markov_B": round(p_mk_b, 4),
+            "roads_B": round(p_b_roads, 4),
+            "col_hazard_B": round(p_b_col, 4),
+            "vom_B": round(p_b_vom, 4),
+            "bias_B": round(p_b_bias, 4),
         },
     }
 
