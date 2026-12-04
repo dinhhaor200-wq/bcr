@@ -2,6 +2,7 @@ from collections import deque
 from datetime import datetime, timezone
 from flask import Flask, jsonify, request, send_from_directory
 import json
+import math
 import os
 import re
 import requests
@@ -36,7 +37,8 @@ POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
 MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "55"))
-QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "55.0"))
+QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "60.0"))
+MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "10.0"))
 MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "4"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
@@ -195,25 +197,11 @@ def build_derived_roads(raw_result: str) -> dict:
     }
 
 
-def predict_details(history: str) -> dict:
-    """
-    Mô hình xác suất 4 thành phần:
-    1) Laplace-Smoothed Variable-Order Markov (5 -> 1, giữ nguyên T trong mẫu)
-    2) Big Road Column-Survival Hazard P(cột kéo tiếp | độ dài hiện tại)
-    3) Short-Window Streak/Chop Regime (10 ván B/P gần nhất)
-    4) Post-Tie Transition (xác suất giữ/đổi cửa sau T dựa trên lịch sử bàn)
-    """
-    seq = normalize_result(history)
+def _base_4pillar_components(seq: str) -> dict:
+    """Tính 4 thành phần xác suất cơ sở cho seq (không lặp đệ quy)."""
     bp = [c for c in seq if c in ('B', 'P')]
     if len(bp) < 4:
-        side = bp[-1] if bp else 'B'
-        return {
-            "side": side,
-            "prob_B": 0.5,
-            "prob_P": 0.5,
-            "confidence": 0.0,
-            "components": {"vom_B": 0.5, "col_hazard_B": 0.5, "regime_B": 0.5, "post_tie_B": None},
-        }
+        return {"vom_B": 0.5, "col_hazard_B": 0.5, "regime_B": 0.5, "post_tie_B": None, "bp": bp}
 
     cols = []
     for ch in bp:
@@ -224,7 +212,7 @@ def predict_details(history: str) -> dict:
     cur_side = cols[-1][0]
     cur_len = len(cols[-1])
 
-    # 1) Big Road Column-Survival Hazard (Beta(2,2) prior + recency decay)
+    # 1) Big Road Column-Survival Hazard
     ext = brk = 2.0
     m = len(cols) - 1
     for i, col in enumerate(cols[:-1]):
@@ -258,16 +246,15 @@ def predict_details(history: str) -> dict:
             tot_w += conf
     p_b_vom = (acc_b / tot_w) if tot_w > 0 else 0.5
 
-    # 3) Short-Window Streak vs Chop Regime (last 10 B/P)
+    # 3) Short-Window Streak vs Chop Regime
     w10 = bp[-10:]
     same10 = sum(1 for i in range(1, len(w10)) if w10[i] == w10[i - 1])
     diff10 = (len(w10) - 1) - same10
     p_same_reg = (same10 + 1.5) / (same10 + diff10 + 3.0)
     p_b_reg = p_same_reg if cur_side == 'B' else (1.0 - p_same_reg)
 
-    # 4) Post-Tie Transition nếu ván ngay trước là T
+    # 4) Post-Tie Transition
     p_b_tie = None
-    tie_weight = 0.0
     if seq and seq[-1] == 'T':
         rep = rev = 1.0
         prev_bp = None
@@ -284,18 +271,84 @@ def predict_details(history: str) -> dict:
                         break
         p_same_tie = rep / (rep + rev)
         p_b_tie = p_same_tie if cur_side == 'B' else (1.0 - p_same_tie)
-        tie_weight = 0.25
 
-    w_vom = 0.50
-    w_col = 0.25
-    w_reg = 0.25 - tie_weight * 0.5
-    p_b = (
-        w_vom * p_b_vom
-        + w_col * p_b_col
-        + w_reg * p_b_reg
-        + (tie_weight * p_b_tie if p_b_tie is not None else 0.0)
-    ) / (w_vom + w_col + w_reg + tie_weight)
+    return {
+        "vom_B": p_b_vom,
+        "col_hazard_B": p_b_col,
+        "regime_B": p_b_reg,
+        "post_tie_B": p_b_tie,
+        "bp": bp,
+    }
 
+
+def predict_details(history: str) -> dict:
+    """
+    Adaptive Meta-Ensemble (tối ưu qua backtest Train 185 / Test 184 trên 369 bàn):
+    - Đánh giá nhân quả 6 chuyên gia độc lập trên 22 ván gần nhất của chính bàn này
+      (VOM, Col-Hazard, Bám bệt, Bẻ 1-1, Nhịp 2-2, Thiên hướng 12 ván) với suy giảm 0.88.
+    - Trộn 55% Meta-Ensemble + 45% Smoothed VOM để ra xác suất và độ tin cậy (confidence).
+    """
+    seq = normalize_result(history)
+    base = _base_4pillar_components(seq)
+    bp = base["bp"]
+    if len(bp) < 12:
+        p_b = 0.5 * base["vom_B"] + 0.25 * base["col_hazard_B"] + 0.25 * base["regime_B"]
+        side = 'B' if p_b >= 0.5 else 'P'
+        return {
+            "side": side,
+            "prob_B": round(p_b, 4),
+            "prob_P": round(1.0 - p_b, 4),
+            "confidence": round(abs(p_b - 0.5) * 200.0, 2),
+            "components": {
+                "vom_B": round(base["vom_B"], 4),
+                "col_hazard_B": round(base["col_hazard_B"], 4),
+                "regime_B": round(base["regime_B"], 4),
+                "post_tie_B": round(base["post_tie_B"], 4) if base["post_tie_B"] is not None else None,
+                "meta_B": round(p_b, 4),
+            },
+        }
+
+    decay = 0.88
+    scores = [0.0] * 6
+    start = max(8, len(seq) - 22)
+    for t in range(start, len(seq)):
+        ch = seq[t]
+        if ch not in ('B', 'P'):
+            continue
+        sub = seq[:t]
+        sub_c = _base_4pillar_components(sub)
+        sub_bp = sub_c["bp"]
+        if len(sub_bp) < 4:
+            continue
+        w12 = sub_bp[-12:]
+        p_list = (
+            'B' if sub_c["vom_B"] >= 0.5 else 'P',
+            'B' if sub_c["col_hazard_B"] >= 0.5 else 'P',
+            sub_bp[-1],
+            'P' if sub_bp[-1] == 'B' else 'B',
+            sub_bp[-2],
+            'B' if w12.count('B') >= w12.count('P') else 'P',
+        )
+        w_t = decay ** (len(seq) - 1 - t)
+        for i, pr in enumerate(p_list):
+            scores[i] += w_t if pr == ch else -w_t
+
+    w12 = bp[-12:]
+    preds = (
+        'B' if base["vom_B"] >= 0.5 else 'P',
+        'B' if base["col_hazard_B"] >= 0.5 else 'P',
+        bp[-1],
+        'P' if bp[-1] == 'B' else 'B',
+        bp[-2],
+        'B' if w12.count('B') >= w12.count('P') else 'P',
+    )
+    mx = max(scores)
+    exps = [math.exp(max(-5.0, min(5.0, (s - mx) * 0.65))) for s in scores]
+    sb = sum(exps[i] for i in range(6) if preds[i] == 'B')
+    sp = sum(exps[i] for i in range(6) if preds[i] == 'P')
+    p_meta_b = sb / (sb + sp)
+
+    p_b = 0.55 * p_meta_b + 0.45 * base["vom_B"]
     side = 'B' if p_b >= 0.5 else 'P'
     return {
         "side": side,
@@ -303,10 +356,11 @@ def predict_details(history: str) -> dict:
         "prob_P": round(1.0 - p_b, 4),
         "confidence": round(abs(p_b - 0.5) * 200.0, 2),
         "components": {
-            "vom_B": round(p_b_vom, 4),
-            "col_hazard_B": round(p_b_col, 4),
-            "regime_B": round(p_b_reg, 4),
-            "post_tie_B": round(p_b_tie, 4) if p_b_tie is not None else None,
+            "vom_B": round(base["vom_B"], 4),
+            "col_hazard_B": round(base["col_hazard_B"], 4),
+            "regime_B": round(base["regime_B"], 4),
+            "post_tie_B": round(base["post_tie_B"], 4) if base["post_tie_B"] is not None else None,
+            "meta_B": round(p_meta_b, 4),
         },
     }
 
@@ -338,7 +392,36 @@ def _calc_stats(predictions: list) -> dict:
     }
 
 
-def _compute_strategy(raw_result: str, predictions: list, next_prediction):
+def _make_bet_signal(bet_status: str, next_detail, step: int):
+    if bet_status != "trading" or not next_detail:
+        return False, None, {
+            "action": "STOPPED" if bet_status != "trading" else "WAITING",
+            "side": next_detail["side"] if next_detail else None,
+            "confidence": next_detail["confidence"] if next_detail else None,
+            "min_confidence": MIN_BET_CONFIDENCE,
+            "step": None,
+            "stake": 0,
+        }
+    conf = next_detail["confidence"]
+    if conf < MIN_BET_CONFIDENCE:
+        return False, None, {
+            "action": "SKIP_LOW_CONF",
+            "side": next_detail["side"],
+            "confidence": conf,
+            "min_confidence": MIN_BET_CONFIDENCE,
+            "step": step + 1,
+            "stake": 0,
+        }
+    nb = {
+        "side": next_detail["side"],
+        "step": step + 1,
+        "stake": MARTINGALE_STAKES[step],
+        "confidence": conf,
+    }
+    return True, nb, {"action": "BET", **nb, "min_confidence": MIN_BET_CONFIDENCE}
+
+
+def _compute_strategy(raw_result: str, predictions: list, next_prediction, next_detail=None):
     """
     Kiểm định cửa sổ ván 31..45 (tỉ lệ thắng >= QUALIFY_MIN_WIN_RATE, không gãy 4 tay,
     và cầu phụ Big Eye Boy không đảo loạn 5/5 lần ở r1_chop_6),
@@ -413,6 +496,7 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction):
     }
     should_bet = False
     next_bet = None
+    bet_signal = None
 
     if qualified:
         step = 0
@@ -428,12 +512,8 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction):
                 break
 
         phase = s_status
-        should_bet = (s_status == "trading" and next_prediction is not None)
-        next_bet = {
-            "side": next_prediction,
-            "step": step + 1,
-            "stake": MARTINGALE_STAKES[step],
-        } if should_bet else None
+        eff_detail = next_detail or ({"side": next_prediction, "confidence": 100.0} if next_prediction else None)
+        should_bet, next_bet, bet_signal = _make_bet_signal(s_status, eff_detail, step)
 
         session.update({
             "pnl_units": round(pnl, 2),
@@ -449,14 +529,29 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction):
         "qualified": qualified,
         "should_bet": should_bet,
         "next_bet": next_bet,
+        "bet_signal": bet_signal,
         "eval_window": eval_window,
         "session": session,
     }
 
 
 def _step_martingale(step: int, pnl: float, pred_item: dict):
-    """Thực hiện 1 ván gấp thếp 4 tay (1-2-4-8) và kiểm tra chốt lời +30% / cắt lỗ."""
+    """Thực hiện 1 ván gấp thếp 4 tay (1-2-4-8); bỏ qua ván nhiễu nếu confidence < MIN_BET_CONFIDENCE."""
     stake = MARTINGALE_STAKES[step]
+    conf = pred_item.get("confidence", 100.0)
+    if conf < MIN_BET_CONFIDENCE:
+        return step, pnl, {
+            "round": pred_item["round"],
+            "side": pred_item["predicted"],
+            "actual": pred_item["actual"],
+            "step": step + 1,
+            "stake": 0,
+            "confidence": conf,
+            "outcome": "skip_low_conf",
+            "pnl_delta": 0.0,
+            "pnl_total": round(pnl, 2),
+        }, "trading"
+
     outcome = pred_item["outcome"]
     if outcome == "tie_push":
         return step, pnl, {
@@ -507,7 +602,8 @@ def _build_predictions_for_result(raw_result: str) -> tuple:
     n = len(raw_result)
     if n > WARMUP_HANDS:
         for idx in range(WARMUP_HANDS, n):
-            pred = predict_next(raw_result[:idx])
+            detail = predict_details(raw_result[:idx])
+            pred = detail["side"]
             actual = raw_result[idx]
             outcome, correct = _evaluate_hand(pred, actual)
             predictions.append({
@@ -516,9 +612,11 @@ def _build_predictions_for_result(raw_result: str) -> tuple:
                 "actual": actual,
                 "outcome": outcome,
                 "correct": correct,
+                "confidence": detail["confidence"],
             })
-    next_pred = predict_next(raw_result) if n >= WARMUP_HANDS else None
-    return predictions, next_pred
+    next_detail = predict_details(raw_result) if n >= WARMUP_HANDS else None
+    next_pred = next_detail["side"] if next_detail else None
+    return predictions, next_pred, next_detail
 
 
 def _archive_completed_shoe(table_name: str, shoe_state: dict):
@@ -560,13 +658,14 @@ def _sync_shoes_locked(items: list):
         prev_state = active_shoes.get(table_name)
 
         if prev_state is None:
-            preds, next_pred = _build_predictions_for_result(curr)
+            preds, next_pred, next_detail = _build_predictions_for_result(curr)
             active_shoes[table_name] = {
                 "raw_result": curr,
                 "started_at": now,
                 "updated_at": now,
                 "predictions": preds,
                 "next_prediction": next_pred,
+                "next_detail": next_detail,
             }
             continue
 
@@ -578,13 +677,14 @@ def _sync_shoes_locked(items: list):
         is_reset = len(curr) < len(prev_res) or not curr.startswith(prev_res)
         if is_reset:
             _archive_completed_shoe(table_name, prev_state)
-            preds, next_pred = _build_predictions_for_result(curr)
+            preds, next_pred, next_detail = _build_predictions_for_result(curr)
             active_shoes[table_name] = {
                 "raw_result": curr,
                 "started_at": now,
                 "updated_at": now,
                 "predictions": preds,
                 "next_prediction": next_pred,
+                "next_detail": next_detail,
             }
             continue
 
@@ -592,11 +692,11 @@ def _sync_shoes_locked(items: list):
         preds = prev_state["predictions"]
         for idx in range(len(prev_res), len(curr)):
             if idx >= WARMUP_HANDS:
-                pred = (
-                    prev_state["next_prediction"]
-                    if idx == len(prev_res) and prev_state["next_prediction"] is not None
-                    else predict_next(curr[:idx])
-                )
+                if idx == len(prev_res) and prev_state.get("next_detail") is not None:
+                    detail = prev_state["next_detail"]
+                else:
+                    detail = predict_details(curr[:idx])
+                pred = detail["side"]
                 actual = curr[idx]
                 outcome, correct = _evaluate_hand(pred, actual)
                 preds.append({
@@ -605,11 +705,14 @@ def _sync_shoes_locked(items: list):
                     "actual": actual,
                     "outcome": outcome,
                     "correct": correct,
+                    "confidence": detail["confidence"],
                 })
 
         prev_state["raw_result"] = curr
         prev_state["updated_at"] = now
-        prev_state["next_prediction"] = predict_next(curr) if len(curr) >= WARMUP_HANDS else None
+        next_detail = predict_details(curr) if len(curr) >= WARMUP_HANDS else None
+        prev_state["next_detail"] = next_detail
+        prev_state["next_prediction"] = next_detail["side"] if next_detail else None
 
     _update_active_pick_locked(now)
 
@@ -695,11 +798,10 @@ def _update_active_pick_locked(now: str):
 
             active_pick["current_round"] = len(state["raw_result"])
             active_pick["watching_prediction"] = state["next_prediction"]
-            active_pick["next_bet"] = {
-                "side": state["next_prediction"],
-                "step": active_pick["step"] + 1,
-                "stake": MARTINGALE_STAKES[active_pick["step"]],
-            } if (active_pick["bet_status"] == "trading" and state["next_prediction"] is not None) else None
+            nd = state.get("next_detail")
+            _, active_pick["next_bet"], active_pick["bet_signal"] = _make_bet_signal(
+                active_pick["bet_status"], nd, active_pick["step"]
+            )
 
     if active_pick is None:
         best_candidate = None
@@ -728,6 +830,8 @@ def _update_active_pick_locked(now: str):
             hand_count = len(state["raw_result"])
             pick_seq_counter += 1
             traded_shoe_uids.add(uid)
+            nd = state.get("next_detail")
+            _, init_next_bet, init_bet_signal = _make_bet_signal("trading", nd, 0)
             active_pick = {
                 "pick_seq": pick_seq_counter,
                 "table_name": tname,
@@ -749,11 +853,8 @@ def _update_active_pick_locked(now: str):
                 "trades": [],
                 "tracking_predictions": [],
                 "watching_prediction": state["next_prediction"],
-                "next_bet": {
-                    "side": state["next_prediction"],
-                    "step": 1,
-                    "stake": MARTINGALE_STAKES[0],
-                },
+                "next_bet": init_next_bet,
+                "bet_signal": init_bet_signal,
             }
             print(
                 f"🎯 Chọn 1 bàn tốt nhất: {tname} | ván {hand_count} (31-45 win_rate={ew['win_rate']}%, "
@@ -773,7 +874,8 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         status = "predicting"
 
     preds = shoe_state["predictions"]
-    strategy = _compute_strategy(raw, preds, shoe_state["next_prediction"])
+    nd = shoe_state.get("next_detail") or (predict_details(raw) if hand_count >= WARMUP_HANDS else None)
+    strategy = _compute_strategy(raw, preds, shoe_state["next_prediction"], nd)
     return {
         "table_name": table_name,
         "status": status,
@@ -783,7 +885,7 @@ def _format_table_prediction(table_name: str, shoe_state: dict) -> dict:
         "result": raw,
         "next_round": hand_count + 1,
         "next_prediction": shoe_state["next_prediction"],
-        "prediction_detail": predict_details(raw) if hand_count >= WARMUP_HANDS else None,
+        "prediction_detail": nd,
         "stats": _calc_stats(preds),
         "strategy": strategy,
         "derived_roads": build_derived_roads(raw),

@@ -637,7 +637,7 @@
         box.innerHTML = `
           <div class="empty-state">
             <div style="font-weight:700;margin-bottom:6px;color:var(--text);">Chưa có bàn đạt chuẩn ở cửa sổ 45–55</div>
-            <div class="muted">Điều kiện: 31–45 WR ≥ 55%, gấp thếp 4 tay đạt chuẩn (thua max ≤ 3) — ưu tiên bàn vừa xong 31–45</div>
+            <div class="muted">Điều kiện: 31–45 WR ≥ 60%, gấp thếp 4 tay đạt chuẩn (thua max ≤ 3), bỏ ván nhiễu conf &lt; 10%</div>
             ${wait.length ? `
               <table style="margin-top:12px;text-align:left;">
                 <thead><tr><th>Bàn đang xét</th><th>Ván</th><th>Win rate 31→nay</th><th>Thua max</th></tr></thead>
@@ -656,12 +656,16 @@
       }
 
       const betStatus = pick.bet_status || pick.status || "trading";
-      badge.className = betStatus === "stop_loss" ? "badge b-red" : "badge b-green";
+      const bs = pick.bet_signal || {};
+      const isSkipConf = betStatus === "trading" && bs.action === "SKIP_LOW_CONF";
+      badge.className = betStatus === "stop_loss" ? "badge b-red" : isSkipConf ? "badge b-amber" : "badge b-green";
       badge.textContent = betStatus === "take_profit"
         ? `BÀN ${pick.table_name} • CHỐT +30% (THEO TỚI HẾT BÀN)`
         : betStatus === "stop_loss"
           ? `BÀN ${pick.table_name} • DỪNG 4 TAY (THEO TỚI HẾT BÀN)`
-          : `BÀN ${pick.table_name} • VÁN ${pick.current_round}`;
+          : isSkipConf
+            ? `BÀN ${pick.table_name} • BỎ QUA VÁN NHIỄU (CONF ${bs.confidence}%)`
+            : `BÀN ${pick.table_name} • VÁN ${pick.current_round}`;
 
       const nb = pick.next_bet;
       const watchSide = nb ? nb.side : pick.watching_prediction;
@@ -672,18 +676,18 @@
 
       box.innerHTML = `
         <div class="hero-bet">
-          <div class="side-pill ${nb ? nb.side : (watchSide || "none")}">
-            ${watchSide || "—"}
-            <small>${nb ? (nb.side === "B" ? "BANKER" : "PLAYER") : (betStatus === "take_profit" ? "ĐÃ CHỐT +30%" : "DỪNG CƯỢC")}</small>
+          <div class="side-pill ${nb ? nb.side : (isSkipConf ? "none" : (watchSide || "none"))}">
+            ${nb ? nb.side : isSkipConf ? "BỎ" : (watchSide || "—")}
+            <small>${nb ? `${nb.side === "B" ? "BANKER" : "PLAYER"} • ${nb.confidence ?? ""}%` : isSkipConf ? `NHIỄU ${bs.confidence}%` : (betStatus === "take_profit" ? "ĐÃ CHỐT +30%" : "DỪNG CƯỢC")}</small>
           </div>
           <div>
             <div style="margin-bottom:8px;">
-              <b style="font-size:16px;">${nb ? `Lệnh ván ${pick.current_round + 1}` : `Đang theo dõi tới hết bàn (ván ${pick.current_round})`}</b>
+              <b style="font-size:16px;">${nb ? `Lệnh ván ${pick.current_round + 1}` : isSkipConf ? `Bỏ qua ván ${pick.current_round + 1} (độ tin cậy ${bs.confidence}% &lt; 10%)` : `Đang theo dõi tới hết bàn (ván ${pick.current_round})`}</b>
               <span class="muted">• Vào từ ván ${pick.entry_round} • 31–45 WR: <b>${ew.win_rate}%</b> (thua max ${ew.max_lose_streak})</span>
             </div>
             <div class="bet-meta">
-              <div class="stat-box"><div class="lbl">Tay gấp thếp</div><div class="val">${nb ? `Tay ${nb.step}/4` : (betStatus === "take_profit" ? "Đã chốt" : "Dừng")}</div></div>
-              <div class="stat-box"><div class="lbl">Mức cược</div><div class="val">${nb ? `${nb.stake}u (${fmtMoney(nb.stake)})` : "0"}</div></div>
+              <div class="stat-box"><div class="lbl">Tay gấp thếp</div><div class="val">${nb ? `Tay ${nb.step}/4` : isSkipConf ? `Giữ Tay ${bs.step}/4` : (betStatus === "take_profit" ? "Đã chốt" : "Dừng")}</div></div>
+              <div class="stat-box"><div class="lbl">Mức cược</div><div class="val">${nb ? `${nb.stake}u (${fmtMoney(nb.stake)})` : "0 (Đứng nhìn)"}</div></div>
               <div class="stat-box"><div class="lbl">Lãi / Lỗ bàn</div><div class="val ${pick.pnl_units >= 0 ? "pos" : "neg"}">${pick.pnl_units >= 0 ? "+" : ""}${pick.pnl_units}u (${pick.pnl_pct}%)</div></div>
               <div class="stat-box"><div class="lbl">Mục tiêu +30%</div><div class="val">+4.5u (${fmtMoney(4.5)})</div></div>
             </div>
@@ -708,7 +712,7 @@
                     <td>Tay ${t.step}</td>
                     <td>${t.stake}u (${fmtMoney(t.stake)})</td>
                     <td><b>${t.actual}</b></td>
-                    <td>${t.outcome === "win" ? '<span class="pos">THẮNG</span>' : t.outcome === "lose" ? '<span class="neg">THUA</span>' : '<span class="muted">HÒA T</span>'}</td>
+                    <td>${t.outcome === "win" ? '<span class="pos">THẮNG</span>' : t.outcome === "lose" ? '<span class="neg">THUA</span>' : t.outcome === "skip_low_conf" ? '<span class="muted">BỎ (NHIỄU)</span>' : '<span class="muted">HÒA T</span>'}</td>
                     <td class="${t.pnl_total >= 0 ? "pos" : "neg"}">${t.pnl_total >= 0 ? "+" : ""}${t.pnl_total}u</td>
                   </tr>`).join("")}
               </tbody>
@@ -905,8 +909,8 @@
                           <td><b style="color:${p.predicted === "B" ? "#f87171" : "#60a5fa"}">${p.predicted}</b></td>
                           <td><b style="color:${p.actual === "B" ? "#f87171" : p.actual === "P" ? "#60a5fa" : "#10b981"}">${p.actual}</b></td>
                           <td>${p.outcome === "win" ? '<span class="pos"><b>ĐÚNG</b></span>' : p.outcome === "lose" ? '<span class="neg"><b>SAI</b></span>' : '<span class="muted">HÒA T</span>'}</td>
-                          <td>${tr ? `Tay ${tr.step}` : "—"}</td>
-                          <td>${tr ? `${tr.stake}u` : "—"}</td>
+                          <td>${tr ? (tr.outcome === "skip_low_conf" ? `Giữ T${tr.step}` : `Tay ${tr.step}`) : "—"}</td>
+                          <td>${tr ? (tr.stake ? `${tr.stake}u` : "0 (Bỏ)") : "—"}</td>
                           <td class="${tr ? (tr.pnl_delta >= 0 ? "pos" : "neg") : "muted"}">${tr ? `${tr.pnl_delta >= 0 ? "+" : ""}${tr.pnl_delta}u` : "—"}</td>
                           <td class="${tr ? (tr.pnl_total >= 0 ? "pos" : "neg") : "muted"}">${tr ? `${tr.pnl_total >= 0 ? "+" : ""}${tr.pnl_total}u` : "—"}</td>
                         </tr>`;
