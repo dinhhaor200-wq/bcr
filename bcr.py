@@ -2,7 +2,6 @@ from collections import deque
 from datetime import datetime, timezone
 from flask import Flask, jsonify, request, send_from_directory
 import json
-import math
 import os
 import re
 import requests
@@ -38,7 +37,8 @@ WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
 MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "55"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "60.0"))
-MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "10.0"))
+MAX_EVAL_LOSE_STREAK = int(os.environ.get("MAX_EVAL_LOSE_STREAK", "2"))
+MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "0.0"))
 MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "4"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
@@ -197,11 +197,26 @@ def build_derived_roads(raw_result: str) -> dict:
     }
 
 
-def _base_4pillar_components(seq: str) -> dict:
-    """Tính 4 thành phần xác suất cơ sở cho seq (không lặp đệ quy)."""
+def predict_details(history: str) -> dict:
+    """
+    Mô hình Bayesian Shrinkage v4 (đã loại bỏ meta quá nhạy nhiễu):
+    1) Banker edge + toàn bàn (Beta(10.5, 10.0))
+    2) Động lượng đa khung 12 & 24 ván B/P gần nhất
+    3) Xu hướng giữ/đổi cột 24 ván + kéo rồng khi cột >= 3
+    4) Chu kỳ 3 ván (Period-3) có làm mượt
+    5) High-support 2-gram / 1-gram (chỉ dùng khi mẫu lặp >= 3 lần, tránh nhiễu 4/5-gram)
+    """
+    seq = normalize_result(history)
     bp = [c for c in seq if c in ('B', 'P')]
-    if len(bp) < 4:
-        return {"vom_B": 0.5, "col_hazard_B": 0.5, "regime_B": 0.5, "post_tie_B": None, "bp": bp}
+    if len(bp) < 6:
+        side = bp[-1] if bp else 'B'
+        return {
+            "side": side,
+            "prob_B": 0.5,
+            "prob_P": 0.5,
+            "confidence": 0.0,
+            "components": {"shoe_B": 0.5, "mom12_B": 0.5, "mom24_B": 0.5, "trans_B": 0.5, "p3_B": 0.5, "markov_B": 0.5},
+        }
 
     cols = []
     for ch in bp:
@@ -212,143 +227,60 @@ def _base_4pillar_components(seq: str) -> dict:
     cur_side = cols[-1][0]
     cur_len = len(cols[-1])
 
-    # 1) Big Road Column-Survival Hazard
-    ext = brk = 2.0
-    m = len(cols) - 1
-    for i, col in enumerate(cols[:-1]):
-        w = 0.25 + 0.75 * (i / max(1, m))
-        if len(col) > cur_len:
-            ext += w
-        elif len(col) == cur_len:
-            brk += w
-    p_same_col = ext / (ext + brk)
-    p_b_col = p_same_col if cur_side == 'B' else (1.0 - p_same_col)
+    # 1) Banker structural edge + shoe Beta(10.5, 10.0)
+    b_all = bp.count('B')
+    p_all = bp.count('P')
+    p_shoe_b = (b_all + 10.5) / (b_all + p_all + 20.5)
 
-    # 2) Laplace-Smoothed Variable-Order Markov (k = 5..1)
-    n = len(seq)
-    tot_w = acc_b = 0.0
-    for k, base_w in ((5, 4.5), (4, 3.5), (3, 2.5), (2, 1.5), (1, 0.7)):
-        if n <= k:
+    # 2) Multi-scale B/P momentum (12 & 24 hands)
+    w12 = bp[-12:]
+    p_12_b = (w12.count('B') + 4.2) / (len(w12) + 8.2)
+    w24 = bp[-24:]
+    p_24_b = (w24.count('B') + 6.2) / (len(w24) + 12.2)
+
+    # 3) Smoothed 24-hand transition + dragon persistence when cur_len >= 3
+    same24 = sum(1 for i in range(1, len(w24)) if w24[i] == w24[i - 1])
+    diff24 = (len(w24) - 1) - same24
+    p_same24 = (same24 + 8.0) / (same24 + diff24 + 16.0)
+    if cur_len >= 3:
+        p_same24 = min(0.65, p_same24 + 0.04)
+    p_trans_b = p_same24 if cur_side == 'B' else (1.0 - p_same24)
+
+    # 4) Period-3 recurrence with Beta(6, 6) shrinkage
+    p3_same = sum(1 for i in range(3, len(w24)) if w24[i] == w24[i - 3])
+    p3_diff = max(0, len(w24) - 3) - p3_same
+    p_p3_match = (p3_same + 6.0) / (p3_same + p3_diff + 12.0)
+    p_p3_b = p_p3_match if bp[-3] == 'B' else (1.0 - p_p3_match)
+
+    # 5) High-support 2-gram / 1-gram (giữ T trong mẫu đối sánh)
+    cb = cp = 0.0
+    n_seq = len(seq)
+    for k, bw in ((2, 1.5), (1, 1.0)):
+        if n_seq <= k:
             continue
         pat = seq[-k:]
-        cb = cp = 0.0
-        for i in range(n - k):
+        mb = mp = 0.0
+        for i in range(n_seq - k):
             if seq[i:i + k] == pat:
-                w = (i / n) ** 2 + 0.15
+                w = 0.4 + 0.6 * (i / n_seq)
                 if seq[i + k] == 'B':
-                    cb += w
+                    mb += w
                 elif seq[i + k] == 'P':
-                    cp += w
-        if cb + cp > 0:
-            pb = (cb + 0.5) / (cb + cp + 1.0)
-            conf = base_w * (cb + cp) / (cb + cp + 1.5)
-            acc_b += conf * pb
-            tot_w += conf
-    p_b_vom = (acc_b / tot_w) if tot_w > 0 else 0.5
+                    mp += w
+        if mb + mp >= 3.0:
+            pb_k = (mb + 3.0) / (mb + mp + 6.0)
+            cb += bw * pb_k
+            cp += bw * (1.0 - pb_k)
+    p_mk_b = (cb / (cb + cp)) if (cb + cp) > 0 else p_shoe_b
 
-    # 3) Short-Window Streak vs Chop Regime
-    w10 = bp[-10:]
-    same10 = sum(1 for i in range(1, len(w10)) if w10[i] == w10[i - 1])
-    diff10 = (len(w10) - 1) - same10
-    p_same_reg = (same10 + 1.5) / (same10 + diff10 + 3.0)
-    p_b_reg = p_same_reg if cur_side == 'B' else (1.0 - p_same_reg)
-
-    # 4) Post-Tie Transition
-    p_b_tie = None
-    if seq and seq[-1] == 'T':
-        rep = rev = 1.0
-        prev_bp = None
-        for i, ch in enumerate(seq[:-1]):
-            if ch in ('B', 'P'):
-                prev_bp = ch
-            elif ch == 'T' and prev_bp is not None and i + 1 < len(seq):
-                for j in range(i + 1, len(seq)):
-                    if seq[j] in ('B', 'P'):
-                        if seq[j] == prev_bp:
-                            rep += 1.0
-                        else:
-                            rev += 1.0
-                        break
-        p_same_tie = rep / (rep + rev)
-        p_b_tie = p_same_tie if cur_side == 'B' else (1.0 - p_same_tie)
-
-    return {
-        "vom_B": p_b_vom,
-        "col_hazard_B": p_b_col,
-        "regime_B": p_b_reg,
-        "post_tie_B": p_b_tie,
-        "bp": bp,
-    }
-
-
-def predict_details(history: str) -> dict:
-    """
-    Adaptive Meta-Ensemble (tối ưu qua backtest Train 185 / Test 184 trên 369 bàn):
-    - Đánh giá nhân quả 6 chuyên gia độc lập trên 22 ván gần nhất của chính bàn này
-      (VOM, Col-Hazard, Bám bệt, Bẻ 1-1, Nhịp 2-2, Thiên hướng 12 ván) với suy giảm 0.88.
-    - Trộn 55% Meta-Ensemble + 45% Smoothed VOM để ra xác suất và độ tin cậy (confidence).
-    """
-    seq = normalize_result(history)
-    base = _base_4pillar_components(seq)
-    bp = base["bp"]
-    if len(bp) < 12:
-        p_b = 0.5 * base["vom_B"] + 0.25 * base["col_hazard_B"] + 0.25 * base["regime_B"]
-        side = 'B' if p_b >= 0.5 else 'P'
-        return {
-            "side": side,
-            "prob_B": round(p_b, 4),
-            "prob_P": round(1.0 - p_b, 4),
-            "confidence": round(abs(p_b - 0.5) * 200.0, 2),
-            "components": {
-                "vom_B": round(base["vom_B"], 4),
-                "col_hazard_B": round(base["col_hazard_B"], 4),
-                "regime_B": round(base["regime_B"], 4),
-                "post_tie_B": round(base["post_tie_B"], 4) if base["post_tie_B"] is not None else None,
-                "meta_B": round(p_b, 4),
-            },
-        }
-
-    decay = 0.88
-    scores = [0.0] * 6
-    start = max(8, len(seq) - 22)
-    for t in range(start, len(seq)):
-        ch = seq[t]
-        if ch not in ('B', 'P'):
-            continue
-        sub = seq[:t]
-        sub_c = _base_4pillar_components(sub)
-        sub_bp = sub_c["bp"]
-        if len(sub_bp) < 4:
-            continue
-        w12 = sub_bp[-12:]
-        p_list = (
-            'B' if sub_c["vom_B"] >= 0.5 else 'P',
-            'B' if sub_c["col_hazard_B"] >= 0.5 else 'P',
-            sub_bp[-1],
-            'P' if sub_bp[-1] == 'B' else 'B',
-            sub_bp[-2],
-            'B' if w12.count('B') >= w12.count('P') else 'P',
-        )
-        w_t = decay ** (len(seq) - 1 - t)
-        for i, pr in enumerate(p_list):
-            scores[i] += w_t if pr == ch else -w_t
-
-    w12 = bp[-12:]
-    preds = (
-        'B' if base["vom_B"] >= 0.5 else 'P',
-        'B' if base["col_hazard_B"] >= 0.5 else 'P',
-        bp[-1],
-        'P' if bp[-1] == 'B' else 'B',
-        bp[-2],
-        'B' if w12.count('B') >= w12.count('P') else 'P',
+    p_b = (
+        0.25 * p_12_b
+        + 0.20 * p_24_b
+        + 0.20 * p_shoe_b
+        + 0.15 * p_trans_b
+        + 0.10 * p_p3_b
+        + 0.10 * p_mk_b
     )
-    mx = max(scores)
-    exps = [math.exp(max(-5.0, min(5.0, (s - mx) * 0.65))) for s in scores]
-    sb = sum(exps[i] for i in range(6) if preds[i] == 'B')
-    sp = sum(exps[i] for i in range(6) if preds[i] == 'P')
-    p_meta_b = sb / (sb + sp)
-
-    p_b = 0.55 * p_meta_b + 0.45 * base["vom_B"]
     side = 'B' if p_b >= 0.5 else 'P'
     return {
         "side": side,
@@ -356,11 +288,12 @@ def predict_details(history: str) -> dict:
         "prob_P": round(1.0 - p_b, 4),
         "confidence": round(abs(p_b - 0.5) * 200.0, 2),
         "components": {
-            "vom_B": round(base["vom_B"], 4),
-            "col_hazard_B": round(base["col_hazard_B"], 4),
-            "regime_B": round(base["regime_B"], 4),
-            "post_tie_B": round(base["post_tie_B"], 4) if base["post_tie_B"] is not None else None,
-            "meta_B": round(p_meta_b, 4),
+            "shoe_B": round(p_shoe_b, 4),
+            "mom12_B": round(p_12_b, 4),
+            "mom24_B": round(p_24_b, 4),
+            "trans_B": round(p_trans_b, 4),
+            "p3_B": round(p_p3_b, 4),
+            "markov_B": round(p_mk_b, 4),
         },
     }
 
@@ -444,7 +377,7 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction, next_
 
     e_decided = e_wins + e_losses
     e_win_rate = round((e_wins / e_decided) * 100, 2) if e_decided > 0 else 0.0
-    martingale_survived = max_streak < len(MARTINGALE_STAKES)
+    martingale_survived = max_streak <= MAX_EVAL_LOSE_STREAK
     eval_complete = hand_count >= EVAL_END_HAND
 
     eval_roads = build_derived_roads(raw_result[:EVAL_END_HAND])
