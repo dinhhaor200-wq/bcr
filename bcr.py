@@ -2,6 +2,7 @@ from collections import deque
 from datetime import datetime, timezone
 from flask import Flask, jsonify, request, send_from_directory
 import json
+import math
 import os
 import re
 import requests
@@ -35,7 +36,7 @@ CACHE_DURATION = int(os.environ.get("CACHE_DURATION", "5"))
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", "5"))
 WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
-MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "55"))
+MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "50"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "60.0"))
 MAX_EVAL_LOSE_STREAK = int(os.environ.get("MAX_EVAL_LOSE_STREAK", "2"))
 MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "0.0"))
@@ -197,117 +198,159 @@ def build_derived_roads(raw_result: str) -> dict:
     }
 
 
+def _ctw_prob_1(bits: list, depth: int = 4) -> float:
+    """Context Tree Weighting (Krichevsky-Trofimov sequential estimator độ sâu 0..depth)."""
+    if len(bits) <= depth:
+        return 0.5
+    tree = {"c0": 0, "c1": 0, "lpe": 0.0, "lpw": 0.0, 0: None, 1: None}
+
+    def _log_add_half(la: float, lb: float) -> float:
+        m = max(la, lb)
+        return m + math.log(0.5 * math.exp(la - m) + 0.5 * math.exp(lb - m))
+
+    def _upd(node: dict, ctx: list, d: int, nxt: int):
+        c_n = node["c1"] if nxt == 1 else node["c0"]
+        node["lpe"] += math.log((c_n + 0.5) / (node["c0"] + node["c1"] + 1.0))
+        if nxt == 1:
+            node["c1"] += 1
+        else:
+            node["c0"] += 1
+        if d == 0:
+            node["lpw"] = node["lpe"]
+            return
+        b = ctx[d - 1]
+        if node[b] is None:
+            node[b] = {"c0": 0, "c1": 0, "lpe": 0.0, "lpw": 0.0, 0: None, 1: None}
+        _upd(node[b], ctx, d - 1, nxt)
+        lp0 = node[0]["lpw"] if node[0] else 0.0
+        lp1 = node[1]["lpw"] if node[1] else 0.0
+        node["lpw"] = _log_add_half(node["lpe"], lp0 + lp1)
+
+    for i in range(depth, len(bits)):
+        _upd(tree, bits[i - depth:i], depth, bits[i])
+
+    def _qry(node: dict, ctx: list, d: int) -> float:
+        pe1 = (node["c1"] + 0.5) / (node["c0"] + node["c1"] + 1.0)
+        if d == 0:
+            return pe1
+        b = ctx[d - 1]
+        pc = 0.5 if node[b] is None else _qry(node[b], ctx, d - 1)
+        lp0 = node[0]["lpw"] if node[0] else 0.0
+        lp1 = node[1]["lpw"] if node[1] else 0.0
+        w_leaf = 1.0 / (1.0 + math.exp(max(-20.0, min(20.0, -(node["lpe"] - (lp0 + lp1))))))
+        return w_leaf * pe1 + (1.0 - w_leaf) * pc
+
+    return _qry(tree, bits[-depth:], depth)
+
+
+def _hmm_prob_same(bp: list) -> float:
+    """2-State Hidden Markov Filter (Trending p=0.62 vs Choppy p=0.38, stickiness=0.88)."""
+    if len(bp) < 6:
+        return 0.5
+    p0 = p1 = 0.5
+    stick, sw = 0.88, 0.12
+    for i in range(1, len(bp)):
+        same = (bp[i] == bp[i - 1])
+        e0 = 0.62 if same else 0.38
+        e1 = 0.38 if same else 0.62
+        np0 = (p0 * stick + p1 * sw) * e0
+        np1 = (p1 * stick + p0 * sw) * e1
+        s = np0 + np1
+        p0, p1 = np0 / s, np1 / s
+    return (p0 * stick + p1 * sw) * 0.62 + (p1 * stick + p0 * sw) * 0.38
+
+
 def predict_details(history: str) -> dict:
     """
-    Mô hình Multi-Road Pro (kết hợp Đại Lộ + 3 bảng cầu phụ nhân quả, không dùng ask_B/ask_P):
-    1) Đối sánh trạng thái (R1, R2, R3, độ dài cột Đại Lộ) trong chính bàn này -> SAME vs FLIP (35%)
-    2) Big Road Column-Survival Hazard P(kéo cột | độ dài hiện tại) (25%)
-    3) Variable-Order Markov 3 -> 1 giữ nguyên T có làm mượt Beta(2, 2) (25%)
-    4) Banker prior + thiên hướng 12 ván giới hạn biên +/-0.06 tránh kẹt full B / full P (15%)
+    Ensemble thích nghi theo chế độ cầu phụ (Derived-Road Regime Adaptive, O(n)):
+    - 25% Context Tree Weighting (CTW depth 4) chuẩn lý thuyết thông tin
+    - 25% 2-State Hidden Markov Regime Filter (HMM Trending vs Choppy)
+    - Derived-Road Orderliness (Big Eye / Small / Cockroach 9 dấu gần nhất):
+        + Cầu phụ thuận (r_order >= 0.55): 20% Follow-1 + 10% Capped EWMA Balance
+        + Cầu phụ nhiễu (r_order < 0.55):  10% Follow-1 + 20% Capped EWMA Balance
+    - 10% Period-2 Rhythm (nhịp chẵn 2 tay)
+    - 10% Causal Big-Road Column Survival Hazard (Laplace prior = 3.0)
+    Capped EWMA (18 tay gần nhất, khóa biên 0.5068 ± 0.04) giúp bám lệch bài
+    mà không kẹt chuỗi dự đoán 1 chiều full B / full P.
     """
     seq = normalize_result(history)
     bp = [c for c in seq if c in ('B', 'P')]
-    if len(bp) < 12:
+    nb = len(bp)
+    if nb < 12:
         side = 'B' if (not bp or bp[-1] == 'P') else 'P'
         return {
             "side": side,
             "prob_B": 0.5,
             "prob_P": 0.5,
             "confidence": 0.0,
-            "components": {"roads_B": 0.5, "col_hazard_B": 0.5, "vom_B": 0.5, "bias_B": 0.5068},
+            "components": {
+                "ctw_B": 0.5, "hmm_B": 0.5, "roads_order_r": 0.5,
+                "follow1_B": 0.5, "period2_B": 0.5,
+                "col_hazard_B": 0.5, "bias_B": 0.5068,
+            },
         }
 
     sim_cols = []
     sr1, sr2, sr3 = [], [], []
-    sigs = []
-    bp_hist = []
-    for ch in seq:
-        if ch in ('B', 'P'):
-            if not sim_cols or sim_cols[-1][0] != ch:
-                sim_cols.append([ch])
-            else:
-                sim_cols[-1].append(ch)
-            for k, arr in ((1, sr1), (2, sr2), (3, sr3)):
-                mk = _derive_road_step(sim_cols, k)
-                if mk is not None:
-                    arr.append(mk)
-            bp_hist.append(ch)
-            sigs.append((
-                sr1[-1] if sr1 else '',
-                sr2[-1] if sr2 else '',
-                sr3[-1] if sr3 else '',
-                min(len(sim_cols[-1]), 4),
-                sr1[-2:] if len(sr1) >= 2 else [],
-            ))
+    for ch in bp:
+        if not sim_cols or sim_cols[-1][0] != ch:
+            sim_cols.append([ch])
+        else:
+            sim_cols[-1].append(ch)
+        for k, arr in ((1, sr1), (2, sr2), (3, sr3)):
+            mk = _derive_road_step(sim_cols, k)
+            if mk is not None:
+                arr.append(mk)
 
-    cur_sig = sigs[-1]
-    cur_side = bp_hist[-1]
+    cur_side = bp[-1]
     cur_len = len(sim_cols[-1])
 
-    # 1) Multi-Road Pattern Matching (Big Road + 3 derived roads, causal)
-    same_w = flip_w = 2.0
-    nb = len(bp_hist)
-    for i in range(8, nb - 1):
-        s = sigs[i]
-        nxt_same = (bp_hist[i + 1] == bp_hist[i])
-        w = 0.25 + 0.75 * (i / nb)
-        if s[:4] == cur_sig[:4]:
-            if nxt_same:
-                same_w += w * 2.5
-            else:
-                flip_w += w * 2.5
-        elif s[0] == cur_sig[0] and s[3] == cur_sig[3]:
-            if nxt_same:
-                same_w += w * 1.2
-            else:
-                flip_w += w * 1.2
-        if len(cur_sig[4]) == 2 and s[4] == cur_sig[4]:
-            if nxt_same:
-                same_w += w * 1.2
-            else:
-                flip_w += w * 1.2
-    p_same_roads = same_w / (same_w + flip_w)
-    p_b_roads = p_same_roads if cur_side == 'B' else (1.0 - p_same_roads)
+    # 1) CTW (depth 4) & HMM 2-state regime
+    p_ctw_b = _ctw_prob_1([1 if c == 'B' else 0 for c in bp], 4)
+    p_hmm_same = _hmm_prob_same(bp)
+    p_hmm_b = p_hmm_same if cur_side == 'B' else (1.0 - p_hmm_same)
 
-    # 2) Column-Survival Hazard
-    ext = brk = 2.5
-    m_cols = max(1, len(sim_cols) - 1)
-    for i, col in enumerate(sim_cols[:-1]):
-        w = 0.3 + 0.7 * (i / m_cols)
+    # 2) Causal Big-Road Column-Survival Hazard (Laplace prior = 3.0)
+    ext = brk = 3.0
+    for col in sim_cols[:-1]:
         if len(col) > cur_len:
-            ext += w
+            ext += 1.0
         elif len(col) == cur_len:
-            brk += w
+            brk += 1.0
     p_same_col = ext / (ext + brk)
     p_b_col = p_same_col if cur_side == 'B' else (1.0 - p_same_col)
 
-    # 3) Smoothed Variable-Order Markov (3 -> 1, giữ T)
-    cb = cp = 2.0
-    n_seq = len(seq)
-    for k, bw in ((3, 2.0), (2, 1.5), (1, 1.0)):
-        if n_seq <= k:
-            continue
-        pat = seq[-k:]
-        mb = mp = 0.0
-        for i in range(n_seq - k):
-            if seq[i:i + k] == pat:
-                w = 0.3 + 0.7 * (i / n_seq)
-                if seq[i + k] == 'B':
-                    mb += w
-                elif seq[i + k] == 'P':
-                    mp += w
-        if mb + mp >= 2.0:
-            pb_k = (mb + 2.0) / (mb + mp + 4.0)
-            cb += bw * pb_k
-            cp += bw * (1.0 - pb_k)
-    p_b_vom = cb / (cb + cp)
+    # 3) Derived-Road Orderliness (Big Eye, Small, Cockroach: 3 dấu cuối mỗi bảng)
+    r_tail = sr1[-3:] + sr2[-3:] + sr3[-3:]
+    r_order = (r_tail.count('R') / len(r_tail)) if r_tail else 0.5
 
-    # 4) Capped Banker + 12-hand bias
-    w12 = bp_hist[-12:]
-    bias_12 = (w12.count('B') - w12.count('P')) / len(w12)
-    p_b_bias = 0.5068 + max(-0.06, min(0.06, bias_12 * 0.12))
+    # 4) Follow-1, Period-2 Rhythm, & Capped EWMA Balance
+    p_f1_b = 0.53 if cur_side == 'B' else 0.47
+    p_p2_b = 0.52 if bp[-2] == 'B' else 0.48
+    tail18 = bp[-18:]
+    w_sum = 0.0
+    b_sum = 0.0
+    for k, ch in enumerate(reversed(tail18)):
+        w = 0.9 ** k
+        w_sum += w
+        if ch == 'B':
+            b_sum += w
+    ew_b = (b_sum / w_sum) if w_sum > 0.0 else 0.5
+    p_b_bias = 0.5068 + max(-0.04, min(0.04, (ew_b - 0.5) * 0.40))
 
-    p_b = 0.35 * p_b_roads + 0.25 * p_b_col + 0.25 * p_b_vom + 0.15 * p_b_bias
+    if r_order >= 0.55:
+        w_f1, w_bias = 0.20, 0.10
+    else:
+        w_f1, w_bias = 0.10, 0.20
+
+    p_b = (
+        0.25 * p_ctw_b
+        + 0.25 * p_hmm_b
+        + w_f1 * p_f1_b
+        + 0.10 * p_p2_b
+        + 0.10 * p_b_col
+        + w_bias * p_b_bias
+    )
     side = 'B' if p_b >= 0.5 else 'P'
     return {
         "side": side,
@@ -315,9 +358,12 @@ def predict_details(history: str) -> dict:
         "prob_P": round(1.0 - p_b, 4),
         "confidence": round(abs(p_b - 0.5) * 200.0, 2),
         "components": {
-            "roads_B": round(p_b_roads, 4),
+            "ctw_B": round(p_ctw_b, 4),
+            "hmm_B": round(p_hmm_b, 4),
+            "roads_order_r": round(r_order, 4),
+            "follow1_B": round(p_f1_b, 4),
+            "period2_B": round(p_p2_b, 4),
             "col_hazard_B": round(p_b_col, 4),
-            "vom_B": round(p_b_vom, 4),
             "bias_B": round(p_b_bias, 4),
         },
     }
