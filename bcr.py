@@ -39,7 +39,7 @@ EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
 MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "50"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "60.0"))
 MAX_EVAL_LOSE_STREAK = int(os.environ.get("MAX_EVAL_LOSE_STREAK", "2"))
-MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "0.0"))
+MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "3.0"))
 MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "4"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
@@ -243,35 +243,32 @@ def _ctw_prob_1(bits: list, depth: int = 4) -> float:
     return _qry(tree, bits[-depth:], depth)
 
 
-def _hmm_prob_same(bp: list) -> float:
-    """2-State Hidden Markov Filter (Trending p=0.62 vs Choppy p=0.38, stickiness=0.88)."""
+def _hmm_prob_same(bp: list, p_tr: float = 0.62, p_ch: float = 0.38, stick: float = 0.88) -> float:
+    """2-State Hidden Markov Filter (Trending p_tr vs Choppy p_ch, stickiness=stick)."""
     if len(bp) < 6:
         return 0.5
     p0 = p1 = 0.5
-    stick, sw = 0.88, 0.12
+    sw = 1.0 - stick
     for i in range(1, len(bp)):
         same = (bp[i] == bp[i - 1])
-        e0 = 0.62 if same else 0.38
-        e1 = 0.38 if same else 0.62
+        e0 = p_tr if same else (1.0 - p_tr)
+        e1 = p_ch if same else (1.0 - p_ch)
         np0 = (p0 * stick + p1 * sw) * e0
         np1 = (p1 * stick + p0 * sw) * e1
         s = np0 + np1
         p0, p1 = np0 / s, np1 / s
-    return (p0 * stick + p1 * sw) * 0.62 + (p1 * stick + p0 * sw) * 0.38
+    return (p0 * stick + p1 * sw) * p_tr + (p1 * stick + p0 * sw) * p_ch
 
 
 def predict_details(history: str) -> dict:
     """
-    Ensemble thích nghi theo chế độ cầu phụ (Derived-Road Regime Adaptive, O(n)):
-    - 25% Context Tree Weighting (CTW depth 4) chuẩn lý thuyết thông tin
-    - 25% 2-State Hidden Markov Regime Filter (HMM Trending vs Choppy)
-    - Derived-Road Orderliness (Big Eye / Small / Cockroach 9 dấu gần nhất):
-        + Cầu phụ thuận (r_order >= 0.55): 20% Follow-1 + 10% Capped EWMA Balance
-        + Cầu phụ nhiễu (r_order < 0.55):  10% Follow-1 + 20% Capped EWMA Balance
-    - 10% Period-2 Rhythm (nhịp chẵn 2 tay)
-    - 10% Causal Big-Road Column Survival Hazard (Laplace prior = 3.0)
-    Capped EWMA (18 tay gần nhất, khóa biên 0.5068 ± 0.04) giúp bám lệch bài
-    mà không kẹt chuỗi dự đoán 1 chiều full B / full P.
+    Ensemble đa thang thời gian thích nghi chế độ cầu phụ (Multi-Horizon Regime Adaptive):
+    - 15% CTW toàn bàn (depth 4) + 15% CTW ngắn hạn (24 tay gần nhất, depth 3)
+    - 15% HMM toàn bàn (stick 0.88) + 10% HMM phản ứng nhanh (24 tay, 0.64/0.36, stick 0.80)
+    - Điều phối theo độ thuận 3 bảng cầu phụ (Big Eye / Small / Cockroach 9 dấu cuối, đếm 'B' Đỏ):
+        + Cầu phụ thuận (b_order >= 0.55): 25% Follow-1 + 8% Period-2 + 12% Capped EWMA Balance
+        + Cầu phụ nhiễu (b_order < 0.55):   8% Follow-1 + 17% Period-2 + 20% Capped EWMA Balance
+    Kết hợp cổng MIN_BET_CONFIDENCE=3.0 bỏ qua ván 50/50 nhưng giữ tỷ lệ đặt > 80% số ván.
     """
     seq = normalize_result(history)
     bp = [c for c in seq if c in ('B', 'P')]
@@ -284,9 +281,8 @@ def predict_details(history: str) -> dict:
             "prob_P": 0.5,
             "confidence": 0.0,
             "components": {
-                "ctw_B": 0.5, "hmm_B": 0.5, "roads_order_r": 0.5,
-                "follow1_B": 0.5, "period2_B": 0.5,
-                "col_hazard_B": 0.5, "bias_B": 0.5068,
+                "ctw_B": 0.5, "ctw_short_B": 0.5, "hmm_B": 0.5, "hmm_fast_B": 0.5,
+                "roads_order_b": 0.5, "follow1_B": 0.5, "period2_B": 0.5, "bias_B": 0.5068,
             },
         }
 
@@ -303,28 +299,21 @@ def predict_details(history: str) -> dict:
                 arr.append(mk)
 
     cur_side = bp[-1]
-    cur_len = len(sim_cols[-1])
+    bits = [1 if c == 'B' else 0 for c in bp]
 
-    # 1) CTW (depth 4) & HMM 2-state regime
-    p_ctw_b = _ctw_prob_1([1 if c == 'B' else 0 for c in bp], 4)
+    # 1) Multi-horizon CTW & HMM (toàn bàn + cửa sổ quên 24 tay gần nhất)
+    p_ctw_b = _ctw_prob_1(bits, 4)
+    p_ctw_short_b = _ctw_prob_1(bits[-24:], 3)
     p_hmm_same = _hmm_prob_same(bp)
     p_hmm_b = p_hmm_same if cur_side == 'B' else (1.0 - p_hmm_same)
+    p_hmm_fast_same = _hmm_prob_same(bp[-24:], 0.64, 0.36, 0.80)
+    p_hmm_fast_b = p_hmm_fast_same if cur_side == 'B' else (1.0 - p_hmm_fast_same)
 
-    # 2) Causal Big-Road Column-Survival Hazard (Laplace prior = 3.0)
-    ext = brk = 3.0
-    for col in sim_cols[:-1]:
-        if len(col) > cur_len:
-            ext += 1.0
-        elif len(col) == cur_len:
-            brk += 1.0
-    p_same_col = ext / (ext + brk)
-    p_b_col = p_same_col if cur_side == 'B' else (1.0 - p_same_col)
-
-    # 3) Derived-Road Orderliness (Big Eye, Small, Cockroach: 3 dấu cuối mỗi bảng)
+    # 2) Derived-Road Orderliness ('B' = Đỏ/đều nhịp trên Big Eye, Small, Cockroach: 3 dấu cuối mỗi bảng)
     r_tail = sr1[-3:] + sr2[-3:] + sr3[-3:]
-    r_order = (r_tail.count('R') / len(r_tail)) if r_tail else 0.5
+    b_order = (r_tail.count('B') / len(r_tail)) if r_tail else 0.5
 
-    # 4) Follow-1, Period-2 Rhythm, & Capped EWMA Balance
+    # 3) Follow-1, Period-2 Rhythm, & Capped EWMA Balance (18 tay, decay 0.90)
     p_f1_b = 0.53 if cur_side == 'B' else 0.47
     p_p2_b = 0.52 if bp[-2] == 'B' else 0.48
     tail18 = bp[-18:]
@@ -338,17 +327,18 @@ def predict_details(history: str) -> dict:
     ew_b = (b_sum / w_sum) if w_sum > 0.0 else 0.5
     p_b_bias = 0.5068 + max(-0.04, min(0.04, (ew_b - 0.5) * 0.40))
 
-    if r_order >= 0.55:
-        w_f1, w_bias = 0.20, 0.10
+    if b_order >= 0.55:
+        w_f1, w_p2, w_bias = 0.25, 0.08, 0.12
     else:
-        w_f1, w_bias = 0.10, 0.20
+        w_f1, w_p2, w_bias = 0.08, 0.17, 0.20
 
     p_b = (
-        0.25 * p_ctw_b
-        + 0.25 * p_hmm_b
+        0.15 * p_ctw_b
+        + 0.15 * p_ctw_short_b
+        + 0.15 * p_hmm_b
+        + 0.10 * p_hmm_fast_b
         + w_f1 * p_f1_b
-        + 0.10 * p_p2_b
-        + 0.10 * p_b_col
+        + w_p2 * p_p2_b
         + w_bias * p_b_bias
     )
     side = 'B' if p_b >= 0.5 else 'P'
@@ -359,11 +349,12 @@ def predict_details(history: str) -> dict:
         "confidence": round(abs(p_b - 0.5) * 200.0, 2),
         "components": {
             "ctw_B": round(p_ctw_b, 4),
+            "ctw_short_B": round(p_ctw_short_b, 4),
             "hmm_B": round(p_hmm_b, 4),
-            "roads_order_r": round(r_order, 4),
+            "hmm_fast_B": round(p_hmm_fast_b, 4),
+            "roads_order_b": round(b_order, 4),
             "follow1_B": round(p_f1_b, 4),
             "period2_B": round(p_p2_b, 4),
-            "col_hazard_B": round(p_b_col, 4),
             "bias_B": round(p_b_bias, 4),
         },
     }

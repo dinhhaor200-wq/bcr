@@ -682,7 +682,7 @@
           </div>
           <div>
             <div style="margin-bottom:8px;">
-              <b style="font-size:16px;">${nb ? `Lệnh ván ${pick.current_round + 1}` : isSkipConf ? `Bỏ qua ván ${pick.current_round + 1} (độ tin cậy ${bs.confidence}% &lt; 10%)` : `Đang theo dõi tới hết bàn (ván ${pick.current_round})`}</b>
+              <b style="font-size:16px;">${nb ? `Lệnh ván ${pick.current_round + 1}` : isSkipConf ? `Bỏ qua ván ${pick.current_round + 1} (độ tin cậy ${bs.confidence}% &lt; ${bs.min_confidence ?? 3}%)` : `Đang theo dõi tới hết bàn (ván ${pick.current_round})`}</b>
               <span class="muted">• Vào từ ván ${pick.entry_round} • 31–45 WR: <b>${ew.win_rate}%</b> (thua max ${ew.max_lose_streak})</span>
             </div>
             <div class="bet-meta">
