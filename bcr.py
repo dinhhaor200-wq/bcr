@@ -38,9 +38,13 @@ WARMUP_HANDS = int(os.environ.get("WARMUP_HANDS", "30"))
 EVAL_END_HAND = int(os.environ.get("EVAL_END_HAND", "45"))
 MAX_ENTRY_HAND = int(os.environ.get("MAX_ENTRY_HAND", "50"))
 QUALIFY_MIN_WIN_RATE = float(os.environ.get("QUALIFY_MIN_WIN_RATE", "60.0"))
+QUALIFY_MAX_WIN_RATE = float(os.environ.get("QUALIFY_MAX_WIN_RATE", "75.0"))
 MAX_EVAL_LOSE_STREAK = int(os.environ.get("MAX_EVAL_LOSE_STREAK", "2"))
-MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "3.0"))
-MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "4"))
+MIN_BET_CONFIDENCE = float(os.environ.get("MIN_BET_CONFIDENCE", "2.5"))
+CTW_CLAMP_LO = 0.40
+CTW_CLAMP_HI = 0.60
+MAX_R1_CHOP_6 = int(os.environ.get("MAX_R1_CHOP_6", "3"))
+MAX_ROADS_B_PCT = float(os.environ.get("MAX_ROADS_B_PCT", "62.0"))
 MARTINGALE_STAKES = [1, 2, 4, 8]
 BANKROLL_UNITS = float(sum(MARTINGALE_STAKES))
 TAKE_PROFIT_PCT = float(os.environ.get("TAKE_PROFIT_PCT", "30.0"))
@@ -198,15 +202,26 @@ def build_derived_roads(raw_result: str) -> dict:
     }
 
 
-def _ctw_prob_1(bits: list, depth: int = 4) -> float:
-    """Context Tree Weighting (Krichevsky-Trofimov sequential estimator độ sâu 0..depth)."""
+def _ctw_series(bits: list, depth: int = 4, track_from: int = 12) -> tuple:
+    """Context Tree Weighting 1 lượt O(n): trả (series[i], final_prob) trước khi thấy bits[i]."""
     if len(bits) <= depth:
-        return 0.5
+        return {}, 0.5
     tree = {"c0": 0, "c1": 0, "lpe": 0.0, "lpw": 0.0, 0: None, 1: None}
 
     def _log_add_half(la: float, lb: float) -> float:
         m = max(la, lb)
         return m + math.log(0.5 * math.exp(la - m) + 0.5 * math.exp(lb - m))
+
+    def _qry(node: dict, ctx: list, d: int) -> float:
+        pe1 = (node["c1"] + 0.5) / (node["c0"] + node["c1"] + 1.0)
+        if d == 0:
+            return pe1
+        b = ctx[d - 1]
+        pc = 0.5 if node[b] is None else _qry(node[b], ctx, d - 1)
+        lp0 = node[0]["lpw"] if node[0] else 0.0
+        lp1 = node[1]["lpw"] if node[1] else 0.0
+        w_leaf = 1.0 / (1.0 + math.exp(max(-20.0, min(20.0, -(node["lpe"] - (lp0 + lp1))))))
+        return w_leaf * pe1 + (1.0 - w_leaf) * pc
 
     def _upd(node: dict, ctx: list, d: int, nxt: int):
         c_n = node["c1"] if nxt == 1 else node["c0"]
@@ -226,30 +241,30 @@ def _ctw_prob_1(bits: list, depth: int = 4) -> float:
         lp1 = node[1]["lpw"] if node[1] else 0.0
         node["lpw"] = _log_add_half(node["lpe"], lp0 + lp1)
 
+    ser = {}
     for i in range(depth, len(bits)):
+        if i >= track_from:
+            ser[i] = _qry(tree, bits[i - depth:i], depth)
         _upd(tree, bits[i - depth:i], depth, bits[i])
-
-    def _qry(node: dict, ctx: list, d: int) -> float:
-        pe1 = (node["c1"] + 0.5) / (node["c0"] + node["c1"] + 1.0)
-        if d == 0:
-            return pe1
-        b = ctx[d - 1]
-        pc = 0.5 if node[b] is None else _qry(node[b], ctx, d - 1)
-        lp0 = node[0]["lpw"] if node[0] else 0.0
-        lp1 = node[1]["lpw"] if node[1] else 0.0
-        w_leaf = 1.0 / (1.0 + math.exp(max(-20.0, min(20.0, -(node["lpe"] - (lp0 + lp1))))))
-        return w_leaf * pe1 + (1.0 - w_leaf) * pc
-
-    return _qry(tree, bits[-depth:], depth)
+    fin = _qry(tree, bits[-depth:], depth)
+    ser[len(bits)] = fin
+    return ser, fin
 
 
-def _hmm_prob_same(bp: list, p_tr: float = 0.62, p_ch: float = 0.38, stick: float = 0.88) -> float:
-    """2-State Hidden Markov Filter (Trending p_tr vs Choppy p_ch, stickiness=stick)."""
+def _ctw_prob_1(bits: list, depth: int = 4) -> float:
+    return _ctw_series(bits, depth, len(bits))[1]
+
+
+def _hmm_series(bp: list, p_tr: float = 0.62, p_ch: float = 0.38, stick: float = 0.88, track_from: int = 12) -> tuple:
+    """2-State Hidden Markov Filter 1 lượt O(n): trả (series[i], final_p_same)."""
     if len(bp) < 6:
-        return 0.5
+        return {}, 0.5
     p0 = p1 = 0.5
     sw = 1.0 - stick
+    ser = {}
     for i in range(1, len(bp)):
+        if i >= track_from:
+            ser[i] = (p0 * stick + p1 * sw) * p_tr + (p1 * stick + p0 * sw) * p_ch
         same = (bp[i] == bp[i - 1])
         e0 = p_tr if same else (1.0 - p_tr)
         e1 = p_ch if same else (1.0 - p_ch)
@@ -257,18 +272,22 @@ def _hmm_prob_same(bp: list, p_tr: float = 0.62, p_ch: float = 0.38, stick: floa
         np1 = (p1 * stick + p0 * sw) * e1
         s = np0 + np1
         p0, p1 = np0 / s, np1 / s
-    return (p0 * stick + p1 * sw) * p_tr + (p1 * stick + p0 * sw) * p_ch
+    fin = (p0 * stick + p1 * sw) * p_tr + (p1 * stick + p0 * sw) * p_ch
+    ser[len(bp)] = fin
+    return ser, fin
+
+
+def _hmm_prob_same(bp: list, p_tr: float = 0.62, p_ch: float = 0.38, stick: float = 0.88) -> float:
+    return _hmm_series(bp, p_tr, p_ch, stick, len(bp))[1]
 
 
 def predict_details(history: str) -> dict:
     """
-    Ensemble đa thang thời gian thích nghi chế độ cầu phụ (Multi-Horizon Regime Adaptive):
-    - 15% CTW toàn bàn (depth 4) + 15% CTW ngắn hạn (24 tay gần nhất, depth 3)
-    - 15% HMM toàn bàn (stick 0.88) + 10% HMM phản ứng nhanh (24 tay, 0.64/0.36, stick 0.80)
-    - Điều phối theo độ thuận 3 bảng cầu phụ (Big Eye / Small / Cockroach 9 dấu cuối, đếm 'B' Đỏ):
-        + Cầu phụ thuận (b_order >= 0.55): 25% Follow-1 + 8% Period-2 + 12% Capped EWMA Balance
-        + Cầu phụ nhiễu (b_order < 0.55):   8% Follow-1 + 17% Period-2 + 20% Capped EWMA Balance
-    Kết hợp cổng MIN_BET_CONFIDENCE=3.0 bỏ qua ván 50/50 nhưng giữ tỷ lệ đặt > 80% số ván.
+    Ensemble 75% Multi-Horizon Regime Adaptive + 25% Online Multiplicative Hedge (BMA):
+    - 6 expert causal: CTW(4) toàn bàn, CTW(3) 24 tay, HMM(0.88), HMM nhanh(24 tay, 0.80), Follow-1, Period-2
+    - Online Hedge tự tăng trọng số cho expert đang khớp nhịp riêng của chính shoe hiện tại (eta=0.35, decay=0.96)
+    - 3 bảng cầu phụ (9 dấu cuối đếm 'B') điều phối Follow-1 vs Period-2 + Capped EWMA Balance
+    - Cổng MIN_BET_CONFIDENCE=3.0 bỏ qua ván 50/50 nhưng giữ tỷ lệ đặt > 80% số ván.
     """
     seq = normalize_result(history)
     bp = [c for c in seq if c in ('B', 'P')]
@@ -282,7 +301,7 @@ def predict_details(history: str) -> dict:
             "confidence": 0.0,
             "components": {
                 "ctw_B": 0.5, "ctw_short_B": 0.5, "hmm_B": 0.5, "hmm_fast_B": 0.5,
-                "roads_order_b": 0.5, "follow1_B": 0.5, "period2_B": 0.5, "bias_B": 0.5068,
+                "hedge_B": 0.5, "roads_order_b": 0.5, "follow1_B": 0.5, "period2_B": 0.5, "bias_B": 0.5068,
             },
         }
 
@@ -301,19 +320,35 @@ def predict_details(history: str) -> dict:
     cur_side = bp[-1]
     bits = [1 if c == 'B' else 0 for c in bp]
 
-    # 1) Multi-horizon CTW & HMM (toàn bàn + cửa sổ quên 24 tay gần nhất)
-    p_ctw_b = _ctw_prob_1(bits, 4)
-    p_ctw_short_b = _ctw_prob_1(bits[-24:], 3)
-    p_hmm_same = _hmm_prob_same(bp)
+    # 1) Chuỗi causal CTW (khống chế biên 0.40..0.60 chống gai xác suất) & HMM
+    ser_ctw4, raw_ctw_b = _ctw_series(bits, 4, 12)
+    ser_hmm, p_hmm_same = _hmm_series(bp, 0.62, 0.38, 0.88, 12)
+    p_ctw_b = max(CTW_CLAMP_LO, min(CTW_CLAMP_HI, raw_ctw_b))
+    p_ctw_short_b = max(CTW_CLAMP_LO, min(CTW_CLAMP_HI, _ctw_prob_1(bits[-24:], 3)))
     p_hmm_b = p_hmm_same if cur_side == 'B' else (1.0 - p_hmm_same)
     p_hmm_fast_same = _hmm_prob_same(bp[-24:], 0.64, 0.36, 0.80)
     p_hmm_fast_b = p_hmm_fast_same if cur_side == 'B' else (1.0 - p_hmm_fast_same)
 
-    # 2) Derived-Road Orderliness ('B' = Đỏ/đều nhịp trên Big Eye, Small, Cockroach: 3 dấu cuối mỗi bảng)
+    # 2) Online Multiplicative Hedge (Bayesian Model Averaging cập nhật từng tay 12..nb-1)
+    log_w = [0.0] * 6
+    eta = 0.35
+    for j in range(12, nb):
+        c4_j = max(CTW_CLAMP_LO, min(CTW_CLAMP_HI, ser_ctw4[j]))
+        c3_j = max(CTW_CLAMP_LO, min(CTW_CLAMP_HI, _ctw_prob_1(bits[max(0, j - 24):j], 3)))
+        hm_j = ser_hmm[j] if bp[j - 1] == 'B' else (1.0 - ser_hmm[j])
+        hf_s = _hmm_prob_same(bp[max(0, j - 24):j], 0.64, 0.36, 0.80)
+        hf_j = hf_s if bp[j - 1] == 'B' else (1.0 - hf_s)
+        f1_j = 0.53 if bp[j - 1] == 'B' else 0.47
+        p2_j = 0.52 if bp[j - 2] == 'B' else 0.48
+        y = 1.0 if bp[j] == 'B' else 0.0
+        for ie, ep in enumerate((c4_j, c3_j, hm_j, hf_j, f1_j, p2_j)):
+            p_hit = ep if y == 1.0 else (1.0 - ep)
+            log_w[ie] = 0.96 * log_w[ie] + eta * math.log(max(0.1, p_hit))
+
+    # 3) Derived-Road Orderliness & Multi-Horizon Base
     r_tail = sr1[-3:] + sr2[-3:] + sr3[-3:]
     b_order = (r_tail.count('B') / len(r_tail)) if r_tail else 0.5
 
-    # 3) Follow-1, Period-2 Rhythm, & Capped EWMA Balance (18 tay, decay 0.90)
     p_f1_b = 0.53 if cur_side == 'B' else 0.47
     p_p2_b = 0.52 if bp[-2] == 'B' else 0.48
     tail18 = bp[-18:]
@@ -332,7 +367,7 @@ def predict_details(history: str) -> dict:
     else:
         w_f1, w_p2, w_bias = 0.08, 0.17, 0.20
 
-    p_b = (
+    p_base = (
         0.15 * p_ctw_b
         + 0.15 * p_ctw_short_b
         + 0.15 * p_hmm_b
@@ -341,6 +376,14 @@ def predict_details(history: str) -> dict:
         + w_p2 * p_p2_b
         + w_bias * p_b_bias
     )
+
+    mx_l = max(log_w)
+    ws = [math.exp(l - mx_l) for l in log_w]
+    sw = sum(ws) or 1.0
+    ws_soft = [0.5 * (w / sw) + 0.5 / 6.0 for w in ws]
+    p_hedge = sum(w * e for w, e in zip(ws_soft, (p_ctw_b, p_ctw_short_b, p_hmm_b, p_hmm_fast_b, p_f1_b, p_p2_b)))
+
+    p_b = 0.75 * p_base + 0.25 * p_hedge
     side = 'B' if p_b >= 0.5 else 'P'
     return {
         "side": side,
@@ -352,6 +395,7 @@ def predict_details(history: str) -> dict:
             "ctw_short_B": round(p_ctw_short_b, 4),
             "hmm_B": round(p_hmm_b, 4),
             "hmm_fast_B": round(p_hmm_fast_b, 4),
+            "hedge_B": round(p_hedge, 4),
             "roads_order_b": round(b_order, 4),
             "follow1_B": round(p_f1_b, 4),
             "period2_B": round(p_p2_b, 4),
@@ -447,8 +491,10 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction, next_
 
     qualified = (
         eval_complete
-        and e_win_rate >= QUALIFY_MIN_WIN_RATE
+        and QUALIFY_MIN_WIN_RATE <= e_win_rate < QUALIFY_MAX_WIN_RATE
         and martingale_survived
+        and r1_chop_6 <= MAX_R1_CHOP_6
+        and eval_roads["roads_b_pct"] < MAX_ROADS_B_PCT
     ) if eval_complete else None
 
     eval_window = {
@@ -460,10 +506,13 @@ def _compute_strategy(raw_result: str, predictions: list, next_prediction, next_
         "ties": e_ties,
         "win_rate": e_win_rate,
         "min_win_rate": QUALIFY_MIN_WIN_RATE,
+        "max_win_rate": QUALIFY_MAX_WIN_RATE,
         "max_lose_streak": max_streak,
         "martingale_4_survived": martingale_survived,
         "r1_chop_6": r1_chop_6,
+        "max_r1_chop_6": MAX_R1_CHOP_6,
         "roads_b_pct": eval_roads["roads_b_pct"],
+        "max_roads_b_pct": MAX_ROADS_B_PCT,
         "qualified": qualified,
     }
 
@@ -815,7 +864,9 @@ def _update_active_pick_locked(now: str):
             if not ew["qualified"]:
                 continue
             fresh_tier = 1 if hand_count <= EVAL_END_HAND + 1 else 0
-            rank_key = (fresh_tier, ew["win_rate"], -ew["max_lose_streak"], -hand_count)
+            sweet_rb = 1 if ew["roads_b_pct"] < 52.0 else 0
+            sweet_wr = 1 if 64.0 <= ew["win_rate"] < 70.0 else 0
+            rank_key = (fresh_tier, sweet_rb, sweet_wr, -ew["max_lose_streak"], ew["win_rate"], -hand_count)
             if best_key is None or rank_key > best_key:
                 best_key = rank_key
                 best_candidate = (tname, state, uid, ew)
